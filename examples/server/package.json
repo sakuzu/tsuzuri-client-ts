@@ -1,0 +1,17 @@
+{
+  "name": "tsuzuri-example-server",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "client": "node client.js"
+  },
+  "dependencies": {
+    "@sakuzu/tabane": "^1.0.0",
+    "@sakuzu/tsuzuri-client": "^1.0.0",
+    "ws": "^8.18.0"
+  }
+}

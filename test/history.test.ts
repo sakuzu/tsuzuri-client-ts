@@ -1,0 +1,737 @@
+// SPDX-FileCopyrightText: 2026 SAKAIDA Atsushi
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * The history of a writer: a step holds, for each of its targets, whether it is in effect or
+ * taken back; an undo and a redo write only what they can, read operation by operation over the
+ * shown state, and an undo or a redo that can write nothing sends nothing and still moves the
+ * step (the protocol, section 10)
+ */
+
+import type { Value } from '@sakuzu/tabane';
+import { describe, expect, it } from 'vitest';
+import type { Operation } from '../src/batch.js';
+import { elementId, recordId } from '../src/ids.js';
+import { MemoryClient, MemorySequencer, syncClients } from '../src/testing.js';
+import { A, AXES, B, C, DRAWING, figure, L1, S, SETTINGS } from './scenarios/common.js';
+import { blockRowsOf } from './support/block-rows.js';
+
+function setup(...writers: string[]) {
+  const hub = new MemorySequencer();
+  hub.submit({
+    writer: S,
+    batchNumber: 1,
+    seen: 0,
+    purpose: 'setup',
+    operations: [
+      { type: 'create', id: SETTINGS, kind: 'settings', fields: { background: 'white' } },
+      {
+        type: 'create',
+        id: L1,
+        kind: 'layer',
+        place: { parent: null, key: 'V' },
+        fields: { name: 'Layer 1' },
+      },
+    ],
+  });
+  const clients = writers.map((w) => new MemoryClient(hub, { schema: DRAWING, writer: w }));
+  syncClients(...clients);
+  return { hub, clients };
+}
+
+const X = recordId(A, 1);
+const v = (i: number) => elementId(A, 1, i);
+const line = (): Value => ({
+  type: 'LineString',
+  coordinates: [
+    [0, 0],
+    [10, 0],
+    [20, 0],
+  ],
+});
+const coords = (c: MemoryClient, id = X) =>
+  (c.getShownValue(id, 'geometry') as { coordinates: Value[] } | undefined)?.coordinates;
+const live = (c: MemoryClient, id: string) =>
+  c.getShownSummary().records.find((r) => r.id === id)?.live === true;
+const moveV = (i: number, at: number[]): Operation => ({
+  type: 'vertexMove',
+  id: X,
+  field: 'geometry',
+  element: v(i),
+  at,
+});
+const deleteV = (i: number): Operation => ({
+  type: 'vertexDelete',
+  id: X,
+  field: 'geometry',
+  element: v(i),
+});
+
+/** A writes a line X, sets its color (s0), then moves its point 1 (s1); everyone sees it */
+function withSteps(...writers: string[]) {
+  const t = setup(A, ...writers);
+  const [a, ...others] = t.clients as [MemoryClient, ...MemoryClient[]];
+  a.history.write([figure(X, L1, 'V', { geometry: line() })], 'edit');
+  a.edit([{ type: 'set', id: X, field: 's.color', value: 'red' }]);
+  a.edit([moveV(1, [10, 5])]);
+  syncClients(...t.clients);
+  return { ...t, a, others };
+}
+
+describe('the history of a writer, target by target', () => {
+  it('S1: an undo that can write nothing moves the step and sends nothing', () => {
+    const { a, others } = withSteps(B);
+    const b = others[0] as MemoryClient;
+    b.edit([deleteV(1)]);
+    syncClients(a, b);
+    const sent = a.replica.nextBatchNumber;
+    expect(a.history.undo()).toBe('unchanged');
+    expect(a.replica.waiting).toEqual([]);
+    expect(a.replica.nextBatchNumber).toBe(sent);
+    expect([a.history.undoStepCount, a.history.redoStepCount]).toEqual([1, 1]);
+    // B brings the point back: it is where A moved it
+    b.history.undo();
+    syncClients(a, b);
+    expect(coords(a)).toEqual([
+      [0, 0],
+      [10, 5],
+      [20, 0],
+    ]);
+    // The redo can write nothing either (the move is in effect): the step goes back
+    expect(a.history.redo()).toBe('unchanged');
+    expect([a.history.undoStepCount, a.history.redoStepCount]).toEqual([2, 0]);
+    // and the next undo takes the move back
+    expect(a.history.undo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect(coords(b)).toEqual([
+      [0, 0],
+      [10, 0],
+      [20, 0],
+    ]);
+  });
+
+  it('S2: undos and redos of a step that can write nothing go there and back', () => {
+    const { a, others } = withSteps(B);
+    const b = others[0] as MemoryClient;
+    b.edit([deleteV(1)]);
+    syncClients(a, b);
+    const values = (c: MemoryClient) =>
+      c.getShownSummary().records.map((r) => [r.id, r.live, r.fields]);
+    const before = values(a);
+    expect(a.history.undo()).toBe('unchanged');
+    expect(a.history.undo()).toBeTypeOf('number');
+    expect(a.getShownValue(X, 's.color')).toBeUndefined();
+    syncClients(a, b);
+    expect(a.history.redo()).toBeTypeOf('number');
+    expect(a.history.redo()).toBe('unchanged');
+    syncClients(a, b);
+    // The same values (the redo is a later write of the color)
+    expect(values(a)).toEqual(before);
+    expect([a.history.undoStepCount, a.history.redoStepCount]).toEqual([2, 0]);
+  });
+
+  it('S3: a redo of a point deleted after the undo moves the step, and the point stays taken back', () => {
+    const { a, others } = withSteps(B);
+    const b = others[0] as MemoryClient;
+    a.history.undo();
+    syncClients(a, b);
+    b.edit([deleteV(1)]);
+    syncClients(a, b);
+    expect(a.history.redo()).toBe('unchanged');
+    b.history.undo();
+    syncClients(a, b);
+    // The point comes back where the undo of A put it
+    expect(coords(a)).toEqual([
+      [0, 0],
+      [10, 0],
+      [20, 0],
+    ]);
+    // It is taken back still: the undo writes nothing, the redo brings the move back
+    expect(a.history.undo()).toBe('unchanged');
+    expect(a.history.redo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect(coords(b)).toEqual([
+      [0, 0],
+      [10, 5],
+      [20, 0],
+    ]);
+  });
+
+  it('S5: a step an undo could not write leaves the history with a new edit', () => {
+    const { a, others } = withSteps(B);
+    const b = others[0] as MemoryClient;
+    b.edit([deleteV(1)]);
+    syncClients(a, b);
+    expect(a.history.undo()).toBe('unchanged');
+    a.edit([{ type: 'set', id: X, field: 's.width', value: 2 }]);
+    expect(a.history.canRedo).toBe(false);
+    b.history.undo();
+    syncClients(a, b);
+    // The point comes back where A moved it, and the undo of A now takes back its new edit
+    expect(coords(a)).toEqual([
+      [0, 0],
+      [10, 5],
+      [20, 0],
+    ]);
+    a.history.undo();
+    syncClients(a, b);
+    expect(coords(b)).toEqual([
+      [0, 0],
+      [10, 5],
+      [20, 0],
+    ]);
+    expect(b.getShownValue(X, 's.width')).toBeUndefined();
+  });
+
+  it('S4: an undo takes back what it can; the rest goes with the step and is taken back later', () => {
+    const { clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    const x1 = recordId(A, 1);
+    const x2 = recordId(A, 2);
+    a.history.write([figure(x1, L1, 'V'), figure(x2, L1, 'W')], 'edit');
+    a.edit([
+      { type: 'set', id: x1, field: 'p.n', value: 1 },
+      { type: 'set', id: x2, field: 'p.n', value: 1 },
+    ]);
+    syncClients(a, b);
+    b.edit([{ type: 'delete', id: x2 }]);
+    syncClients(a, b);
+    expect(a.history.undo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect(a.getShownValue(x1, 'p.n')).toBeUndefined();
+    // B brings X2 back: it has the value of A
+    b.history.undo();
+    syncClients(a, b);
+    expect(a.getShownValue(x2, 'p.n')).toBe(1);
+    // The redo brings X1 back, and the next undo takes both back
+    a.history.redo();
+    syncClients(a, b);
+    expect(a.getShownValue(x1, 'p.n')).toBe(1);
+    a.history.undo();
+    syncClients(a, b);
+    expect([b.getShownValue(x1, 'p.n'), b.getShownValue(x2, 'p.n')]).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('S7: a step taken back in two parts is brought back whole', () => {
+    const { clients } = setup(A, B, C);
+    const [a, b, c] = clients as [MemoryClient, MemoryClient, MemoryClient];
+    const x1 = recordId(A, 1);
+    const x2 = recordId(A, 2);
+    a.history.write([figure(x1, L1, 'V'), figure(x2, L1, 'W')], 'edit');
+    a.edit([
+      { type: 'set', id: x1, field: 'p.n', value: 1 },
+      { type: 'set', id: x2, field: 'p.n', value: 1 },
+    ]);
+    syncClients(a, b, c);
+    b.edit([{ type: 'delete', id: x2 }]);
+    syncClients(a, b, c);
+    a.history.undo(); // takes back X1
+    syncClients(a, b, c);
+    c.edit([{ type: 'delete', id: x1 }]);
+    syncClients(a, b, c);
+    expect(a.history.redo()).toBe('unchanged'); // X1 is a tombstone
+    b.history.undo();
+    c.history.undo();
+    syncClients(a, b, c);
+    a.history.undo(); // takes back X2, X1 being taken back already
+    syncClients(a, b, c);
+    expect([a.getShownValue(x1, 'p.n'), a.getShownValue(x2, 'p.n')]).toEqual([
+      undefined,
+      undefined,
+    ]);
+    a.history.redo();
+    syncClients(a, b, c);
+    expect([c.getShownValue(x1, 'p.n'), c.getShownValue(x2, 'p.n')]).toEqual([1, 1]);
+  });
+});
+
+describe('the undo of a delete, two writers deleting one record', () => {
+  it('D1: the undo of the delete that came later writes nothing; the earlier brings it back', () => {
+    const { clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    const f = recordId(A, 1);
+    a.history.write([figure(f, L1, 'V')], 'edit');
+    syncClients(a, b);
+    a.edit([{ type: 'delete', id: f }]);
+    b.edit([{ type: 'delete', id: f }]);
+    a.send();
+    b.send();
+    syncClients(a, b);
+    // The restore of B names its delete, which is not the last write of the tombstone
+    expect(b.history.undo()).toBe('unchanged');
+    expect(b.history.redoStepCount).toBe(1);
+    expect(a.history.undo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect(live(b, f)).toBe(true);
+    // The redo of B: its delete is in effect still, so it writes nothing
+    expect(b.history.redo()).toBe('unchanged');
+  });
+
+  it('D2: an undo written before the delete came back, skipped by the rules, leaves it in effect', () => {
+    const { clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    const f = recordId(A, 1);
+    a.history.write([figure(f, L1, 'V')], 'edit');
+    syncClients(a, b);
+    a.edit([{ type: 'delete', id: f }]);
+    a.send();
+    b.edit([{ type: 'delete', id: f }]);
+    b.send();
+    // B takes its delete back before it comes back: B shows the restore
+    expect(b.history.undo()).toBeTypeOf('number');
+    expect(live(b, f)).toBe(true);
+    syncClients(a, b);
+    // The delete of A came first: the restore of B did not hold, and F stays deleted
+    expect(live(b, f)).toBe(false);
+    expect(b.received.at(-1)?.applied.operations.map((o) => o.status)).toEqual(['conditionFailed']);
+    // The delete of B is in effect again: the redo writes nothing, the undo writes nothing either
+    expect(b.history.redo()).toBe('unchanged');
+    expect(b.history.undo()).toBe('unchanged');
+  });
+
+  it('D5: the undo of a delete of a record under a container another writer deleted writes nothing', () => {
+    const { clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    const l = recordId(A, 1);
+    const f = recordId(A, 2);
+    a.history.write(
+      [
+        { type: 'create', id: l, kind: 'layer', place: { parent: null, key: 'W' } },
+        figure(f, l, 'V'),
+      ],
+      'edit',
+    );
+    syncClients(a, b);
+    a.edit([{ type: 'delete', id: l }]);
+    b.edit([{ type: 'delete', id: f }]);
+    syncClients(a, b);
+    // L is deleted as B sees it: the restore of F is not written
+    expect(b.history.undo()).toBe('unchanged');
+    // A brings L back: F stays deleted, and B can take its delete back now
+    a.history.undo();
+    syncClients(a, b);
+    expect([live(b, l), live(b, f)]).toEqual([true, false]);
+    expect(b.history.redo()).toBe('unchanged');
+    expect(b.history.undo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect(live(a, f)).toBe(true);
+  });
+});
+
+describe('a container and a record in it deleted by one batch', () => {
+  it('D6: the undo brings the container back with the record', () => {
+    const { clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    const l = recordId(A, 1);
+    const f = recordId(A, 2);
+    a.history.write(
+      [
+        { type: 'create', id: l, kind: 'layer', place: { parent: null, key: 'W' } },
+        figure(f, l, 'V'),
+      ],
+      'edit',
+    );
+    syncClients(a, b);
+    a.edit([
+      { type: 'delete', id: l },
+      { type: 'delete', id: f },
+    ]);
+    syncClients(a, b);
+    expect(a.received.at(-1)?.applied.operations.map((o) => o.status)).toEqual([
+      'applied',
+      'unchanged',
+    ]);
+    expect(a.history.undo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect([live(b, l), live(b, f)]).toEqual([true, true]);
+  });
+});
+
+describe('the operations of an undo, read one after another', () => {
+  const ids = [1, 2, 3, 4].map((n) => recordId(A, n));
+  const [p, f1, f2, q] = ids as [string, string, string, string];
+  const g = recordId(A, 5);
+  /** The live records under a parent, in their order */
+  const order = (c: MemoryClient, parent = L1) =>
+    c.getShownSummary().order[parent]?.filter((id) => live(c, id));
+
+  function withFour() {
+    const { clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    a.history.write(
+      [figure(p, L1, 'a'), figure(f1, L1, 'b'), figure(f2, L1, 'c'), figure(q, L1, 'd')],
+      'edit',
+    );
+    syncClients(a, b);
+    return { a, b };
+  }
+
+  it('a group taken back puts its records back where they were, in their order', () => {
+    const { a, b } = withFour();
+    a.edit([
+      { type: 'create', id: g, kind: 'group', place: { parent: L1, key: 'b' } },
+      { type: 'place', id: f1, parent: g, key: 'V' },
+      { type: 'place', id: f2, parent: g, key: 'W' },
+    ]);
+    syncClients(a, b);
+    expect(order(a)).toEqual([p, g, q]);
+    a.history.undo();
+    syncClients(a, b);
+    expect(order(b)).toEqual([p, f1, f2, q]);
+    expect(live(b, g)).toBe(false);
+    a.history.redo();
+    syncClients(a, b);
+    expect(order(b)).toEqual([p, g, q]);
+    expect(order(b, g)).toEqual([f1, f2]);
+  });
+
+  it('a group taken apart and taken back: the group comes back first, with its records', () => {
+    const { a, b } = withFour();
+    a.edit([
+      { type: 'create', id: g, kind: 'group', place: { parent: L1, key: 'b' } },
+      { type: 'place', id: f1, parent: g, key: 'V' },
+      { type: 'place', id: f2, parent: g, key: 'W' },
+    ]);
+    a.edit([
+      { type: 'place', id: f1, parent: L1, key: 'b' },
+      { type: 'place', id: f2, parent: L1, key: 'bV' },
+      { type: 'delete', id: g },
+    ]);
+    syncClients(a, b);
+    a.history.undo();
+    syncClients(a, b);
+    expect(live(b, g)).toBe(true);
+    expect(order(b, g)).toEqual([f1, f2]);
+  });
+
+  it('an undo moves nothing into a container its writer sees deleted', () => {
+    const { a, b } = withFour();
+    const l2 = recordId(B, 1);
+    b.edit([{ type: 'create', id: l2, kind: 'layer', place: { parent: null, key: 'W' } }]);
+    syncClients(a, b);
+    a.edit([{ type: 'place', id: f1, parent: l2, key: 'V' }]);
+    syncClients(a, b);
+    b.edit([{ type: 'delete', id: l1Of(b) }]);
+    syncClients(a, b);
+    // L1, where F1 was, is deleted as A sees it: the move back is not written
+    expect(a.history.undo()).toBe('unchanged');
+  });
+
+  function l1Of(_c: MemoryClient): string {
+    return L1;
+  }
+});
+
+describe('the undo or the redo of a step not sent', () => {
+  it('a redo after an undo not sent drops the undo', () => {
+    const { clients } = setup(A);
+    const a = clients[0] as MemoryClient;
+    a.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.3 }]);
+    syncClients(a);
+    expect(a.history.undo()).toBeTypeOf('number');
+    expect(a.replica.waiting.length).toBe(1);
+    expect(a.history.redo()).toBe('dropped');
+    expect(a.replica.waiting).toEqual([]);
+    expect(a.getShownValue(L1, 'opacity')).toBe(0.3);
+    // The step is as it was: the next undo takes it back
+    expect(a.history.undo()).toBeTypeOf('number');
+    expect(a.getShownValue(L1, 'opacity')).toBeUndefined();
+  });
+});
+
+describe('a new writer id', () => {
+  it('after writer-in-use, every later batch names the writer id before, and the steps follow', () => {
+    const { clients } = setup(A);
+    const a = clients[0] as MemoryClient;
+    a.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.3 }]);
+    syncClients(a);
+    const change = a.replica.changeWriter('1DDDDDDDDDDDD', { reason: 'writerInUse' });
+    a.history.changeWriter(change);
+    a.edit([{ type: 'set', id: L1, field: 'visible', value: false }]);
+    expect(a.replica.waiting.map((w) => w.previousWriters)).toEqual([[A]]);
+    syncClients(a);
+    a.history.undo();
+    a.history.undo();
+    syncClients(a);
+    expect([a.getShownValue(L1, 'opacity'), a.getShownValue(L1, 'visible')]).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('after collision, the batches name no writer before, and the history is empty', () => {
+    const { clients } = setup(A);
+    const a = clients[0] as MemoryClient;
+    a.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.3 }]);
+    syncClients(a);
+    a.goOffline();
+    a.edit([{ type: 'set', id: L1, field: 'visible', value: false }]);
+    const change = a.replica.changeWriter('1DDDDDDDDDDDD', { reason: 'collision' });
+    a.history.changeWriter(change);
+    expect(change.batches.map((m) => m.previousWriters)).toEqual([undefined]);
+    expect([a.history.canUndo, a.history.canRedo]).toEqual([false, false]);
+    a.edit([{ type: 'set', id: L1, field: 'name', value: 'n' }]);
+    expect(a.replica.waiting.map((w) => w.previousWriters)).toEqual([undefined, undefined]);
+  });
+
+  it('a batch of the writer id of this instance with another digest is the batch of another instance', () => {
+    const { hub, clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    a.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.3 }]);
+    // Another instance under the writer id of A sends another batch of the same number first
+    hub.submit({
+      writer: A,
+      batchNumber: 1,
+      seen: 1,
+      purpose: 'edit',
+      operations: [{ type: 'set', id: L1, field: 'visible', value: false }],
+    });
+    a.receive();
+    expect(a.getShownValue(L1, 'visible')).toBe(false);
+    expect(a.replica.waiting.length).toBe(1);
+    syncClients(b);
+    expect(b.getShownValue(L1, 'visible')).toBe(false);
+  });
+});
+
+describe('what a step keeps of its batches', () => {
+  it('puts back a point with a null among its numbers, after its batch came back', () => {
+    const hub = new MemorySequencer();
+    const a = new MemoryClient(hub, { schema: AXES, writer: A });
+    const b = new MemoryClient(hub, { schema: AXES, writer: B });
+    const shape = {
+      coordinates: [
+        [0, 0, 5, null],
+        [1, 1, null, 7],
+      ],
+      axes: { z: 'height', m: 'time' },
+    };
+    a.history.write(
+      [
+        {
+          type: 'create',
+          id: X,
+          kind: 'item',
+          place: { parent: null, key: 'V' },
+          fields: { shape },
+        },
+      ],
+      'edit',
+    );
+    syncClients(a, b);
+    const move = (i: number, at: (number | null)[]): Operation => ({
+      type: 'vertexMove',
+      id: X,
+      field: 'shape',
+      element: v(i),
+      at,
+    });
+    a.edit([move(0, [9, 9, 1, 2]), move(1, [8, 8, 3, 4])]);
+    syncClients(a, b);
+    a.history.undo();
+    syncClients(a, b);
+    expect(b.getShownValue(X, 'shape')).toEqual(shape);
+    a.history.redo();
+    syncClients(a, b);
+    expect((b.getShownValue(X, 'shape') as typeof shape).coordinates).toEqual([
+      [9, 9, 1, 2],
+      [8, 8, 3, 4],
+    ]);
+  });
+
+  it('reads what puts back a batch again when a batch of another came before it', () => {
+    const [a, b] = setup(A, B).clients as [MemoryClient, MemoryClient];
+    a.history.write([figure(X, L1, 'V', { 's.color': 'blue' })], 'edit');
+    syncClients(a, b);
+    // A writes over what it shows; the batch of B comes first, and is what the undo puts back
+    b.edit([{ type: 'set', id: X, field: 's.color', value: 'green' }]);
+    b.send();
+    a.edit([{ type: 'set', id: X, field: 's.color', value: 'red' }]);
+    syncClients(a, b);
+    expect(a.getShownValue(X, 's.color')).toBe('red');
+    a.history.undo();
+    syncClients(a, b);
+    expect(b.getShownValue(X, 's.color')).toBe('green');
+  });
+
+  it('takes a batch back the same after its operations are let go of', () => {
+    const [a, b] = setup(A, B).clients as [MemoryClient, MemoryClient];
+    a.history.write([figure(X, L1, 'V', { 's.color': 'blue' })], 'edit');
+    syncClients(a, b);
+    const made = recordId(A, 2);
+    a.edit([
+      figure(made, L1, 'W', { 's.color': 'white' }),
+      { type: 'set', id: X, field: 's.color', value: 'red' },
+      { type: 'delete', id: X },
+    ]);
+    a.edit([{ type: 'set', id: made, field: 's.color', value: 'grey' }], 'edit');
+    syncClients(a, b);
+    a.history.undo();
+    a.history.undo();
+    syncClients(a, b);
+    expect(live(b, made)).toBe(false);
+    expect(live(b, X)).toBe(true);
+    expect(b.getShownValue(X, 's.color')).toBe('blue');
+  });
+});
+
+describe('an operation of many records in the history', () => {
+  const Y = recordId(A, 2);
+  const Z = recordId(A, 3);
+  const lastBatch = (hub: MemorySequencer) => hub.log.at(-1)?.operations;
+
+  it('takes a deleteMany back by one restoreMany of the records it deleted, and redoes it by one deleteMany', () => {
+    const { hub, clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    a.history.write(
+      [figure(X, L1, 'V', {}), figure(Y, L1, 'W', {}), figure(Z, L1, 'X', {})],
+      'edit',
+    );
+    syncClients(a, b);
+    // B deletes Z first: the deleteMany of A leaves it as it is, and its undo does not name it
+    b.edit([{ type: 'delete', id: Z }]);
+    syncClients(a, b);
+    a.edit([{ type: 'deleteMany', selection: { ids: [X, Y, Z] } }]);
+    syncClients(a, b);
+    expect([live(b, X), live(b, Y), live(b, Z)]).toEqual([false, false, false]);
+    expect(a.history.undo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect(lastBatch(hub)).toEqual([
+      {
+        type: 'restoreMany',
+        selection: { ids: [Y, X] },
+        condition: { revision: { writer: A, batchNumber: 2 } },
+      },
+    ]);
+    expect([live(b, X), live(b, Y), live(b, Z)]).toEqual([true, true, false]);
+    expect(a.history.redo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect(lastBatch(hub)).toEqual([{ type: 'deleteMany', selection: { ids: [X, Y] } }]);
+    expect([live(b, X), live(b, Y)]).toEqual([false, false]);
+    // The undo of the redo names the redo in its condition
+    expect(a.history.undo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect(lastBatch(hub)).toEqual([
+      {
+        type: 'restoreMany',
+        selection: { ids: [Y, X] },
+        condition: { revision: { writer: A, batchNumber: 4 } },
+      },
+    ]);
+    expect([live(b, X), live(b, Y)]).toEqual([true, true]);
+  });
+
+  it('takes back a deleteMany of more than 2,000 rows of a block and of ids by runs of the rows', () => {
+    const count = 2500;
+    const rows = Array.from({ length: count }, (_, i) => ({
+      geometry: { type: 'Point', coordinates: [i, i] },
+    }));
+    const hub = new MemorySequencer();
+    hub.submit({
+      writer: S,
+      batchNumber: 1,
+      seen: 0,
+      purpose: 'setup',
+      operations: [
+        { type: 'create', id: SETTINGS, kind: 'settings', fields: { background: 'white' } },
+        {
+          type: 'create',
+          id: L1,
+          kind: 'layer',
+          place: { parent: null, key: 'V' },
+          fields: { name: 'Layer 1' },
+        },
+      ],
+    });
+    const blocks = { getRows: (name: string) => blockRowsOf(name === 'blk' ? rows : undefined) };
+    const a = new MemoryClient(hub, { schema: DRAWING, writer: A, blocks });
+    const b = new MemoryClient(hub, { schema: DRAWING, writer: B, blocks });
+    syncClients(a, b);
+    const F = recordId(A, count + 1);
+    a.history.write(
+      [
+        {
+          type: 'attach',
+          block: 'blk',
+          kind: 'figure',
+          writer: A,
+          first: 1,
+          count,
+          parent: L1,
+          key: 'V',
+        },
+        figure(F, L1, 'W', {}),
+      ],
+      'import',
+    );
+    syncClients(a, b);
+    // B deletes row 5 first: the deleteMany leaves it as it is, and its undo does not name it
+    b.edit([{ type: 'delete', id: recordId(A, 6) }]);
+    syncClients(a, b);
+    // The rows are named by the name of their attach, the id of its first record
+    const imp = recordId(A, 1);
+    a.edit([{ type: 'deleteMany', selection: { rows: [[imp, [[0, count]]]], ids: [F] } }]);
+    syncClients(a, b);
+    expect(b.getShownSummary().records.filter((r) => r.live && r.kind === 'figure')).toEqual([]);
+    expect(a.history.undo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect(lastBatch(hub)).toEqual([
+      {
+        type: 'restoreMany',
+        selection: {
+          rows: [
+            [
+              imp,
+              [
+                [0, 5],
+                [6, count - 6],
+              ],
+            ],
+          ],
+          ids: [F],
+        },
+        condition: { revision: { writer: A, batchNumber: 2 } },
+      },
+    ]);
+    const liveRows = (c: MemoryClient) =>
+      c.getShownSummary().records.filter((r) => r.live && r.kind === 'figure').length;
+    expect([liveRows(a), liveRows(b), live(b, recordId(A, 6))]).toEqual([count, count, false]);
+    expect(a.history.redo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect(lastBatch(hub)?.length).toBe(1);
+    expect([liveRows(a), liveRows(b)]).toEqual([0, 0]);
+  });
+
+  it('names in lost a record another writer deleted again meanwhile, and keeps its marks', () => {
+    const { clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    a.history.write([figure(X, L1, 'V', {}), figure(Y, L1, 'W', {})], 'edit');
+    syncClients(a, b);
+    a.edit([{ type: 'deleteMany', selection: { ids: [X, Y] } }]);
+    syncClients(a, b);
+    // B brings Y back and deletes it again before A sees it: the undo of A does not hold for it
+    b.edit([{ type: 'restore', id: Y, condition: { revision: { writer: A, batchNumber: 2 } } }]);
+    b.edit([{ type: 'delete', id: Y }]);
+    b.send();
+    expect(a.history.undo()).toBeTypeOf('number');
+    syncClients(a, b);
+    const undo = a.received.find((r) => r.batch.writer === A && r.batch.purpose === 'undo');
+    expect(undo?.batch.operations).toEqual([
+      {
+        type: 'restoreMany',
+        selection: { ids: [Y, X] },
+        condition: { revision: { writer: A, batchNumber: 2 } },
+      },
+    ]);
+    expect(undo?.applied.operations).toEqual([{ status: 'applied', lost: [Y] }]);
+    expect([live(b, X), live(b, Y)]).toEqual([true, false]);
+    // Y stays in effect for the step: the redo deletes X only
+    expect(a.history.redo()).toBeTypeOf('number');
+    syncClients(a, b);
+    const redo = a.received.find((r) => r.batch.writer === A && r.batch.purpose === 'redo');
+    expect(redo?.batch.operations).toEqual([{ type: 'deleteMany', selection: { ids: [X] } }]);
+  });
+});

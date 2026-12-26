@@ -1,0 +1,89 @@
+{
+  "name": "@sakuzu/tsuzuri-client",
+  "version": "1.0.0",
+  "description": "A client of the Tsuzuri protocol: the rules that apply batches of changes in the order of one serial, the replica of a writer, its history, the compact form, and the connection to a sequencer.",
+  "keywords": [
+    "tsuzuri",
+    "sync",
+    "collaboration",
+    "collaborative-editing",
+    "real-time",
+    "offline",
+    "undo",
+    "websocket"
+  ],
+  "license": "Apache-2.0",
+  "author": "SAKAIDA Atsushi",
+  "homepage": "https://github.com/sakuzu/tsuzuri-client-ts#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sakuzu/tsuzuri-client-ts.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sakuzu/tsuzuri-client-ts/issues"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js",
+      "default": "./dist/testing.js"
+    },
+    "./rules": {
+      "types": "./dist/rules.d.ts",
+      "import": "./dist/rules.js",
+      "default": "./dist/rules.js"
+    },
+    "./socket-worker": {
+      "types": "./dist/socket-worker.d.ts",
+      "import": "./dist/socket-worker.js",
+      "default": "./dist/socket-worker.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "sideEffects": [
+    "./dist/socket-worker.js"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "biome check src test scripts examples && node scripts/spdx.mjs && markdownlint --ignore node_modules --ignore \"**/node_modules\" \"**/*.md\" && node scripts/check-neutral.mjs && node scripts/check-extension-terms.mjs",
+    "lint:fix": "biome check --write src test scripts examples",
+    "test": "vitest run",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "docs:api": "typedoc",
+    "check:documents": "node scripts/check-documents.mjs",
+    "check:package": "publint && rm -rf .pack && mkdir -p .pack && npm pack --ignore-scripts --pack-destination .pack >/dev/null && attw .pack/*.tgz --profile esm-only && node scripts/check-entries.mjs && rm -rf .pack",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@hpcc-js/wasm-zstd": "1.16.2",
+    "@sakuzu/tabane": "^1.0.0"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@biomejs/biome": "2.5.11",
+    "@types/node": "^24.19.1",
+    "markdownlint-cli": "^0.49.1",
+    "publint": "^0.3.25",
+    "typedoc": "0.28.20",
+    "typescript": "6.0.3",
+    "vitest": "^4.1.11"
+  }
+}

@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [22, 24]
+    defaults:
+      run:
+        working-directory: tsuzuri-client-ts
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: tsuzuri-client-ts
+      # The specification and its test vectors, read from a clone next to this one
+      - uses: actions/checkout@v7
+        with:
+          repository: sakuzu/tsuzuri
+          ref: v1.0.0
+          path: tsuzuri
+      # The test vectors of Tabane, which some tests read
+      - uses: actions/checkout@v7
+        with:
+          repository: sakuzu/tabane
+          ref: v1.0.0
+          path: tabane
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: tsuzuri-client-ts/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm run check:documents
+      - run: npm run check:package

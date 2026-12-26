@@ -1,0 +1,14 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "entryPoints": ["src/index.ts", "src/testing.ts", "src/rules.ts"],
+  "tsconfig": "tsconfig.build.json",
+  "out": ".site",
+  "name": "@sakuzu/tsuzuri-client",
+  "readme": "README.md",
+  "projectDocuments": ["docs/usage.md", "docs/server.md", "docs/extensions.md"],
+  "excludeInternal": true,
+  "excludePrivate": true,
+  "includeVersion": true,
+  "treatWarningsAsErrors": true,
+  "validation": { "notExported": true, "invalidLink": true, "notDocumented": true }
+}

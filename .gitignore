@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.claude/
+scripts/terms.local/
+scripts/extension-terms.local.json
+.site/
+.documents/
+.pack/
