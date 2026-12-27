@@ -745,6 +745,21 @@ describe('the folding of records', () => {
     expect(state.unfoldedCount).toBe(0);
   });
 
+  it('copies no more characters at a time than a page has points', () => {
+    const state = document();
+    const ids = fill(state, 30);
+    write(
+      state,
+      ids.map((id) => ({ type: 'set', id, field: 'note', value: 'x'.repeat(5000) })),
+    );
+    type(state, ids);
+    // The last of them reaches the limit
+    expect(state.foldRecords(SCHEMA)).toBe(true);
+    expect(state.unfoldedCount).toBe(30 - 8);
+    foldAll(state, SCHEMA);
+    expect(state.unfoldedCount).toBe(0);
+  });
+
   it('keeps a row of an opaque id among the children of its parent as it leaves its page', () => {
     const state = document();
     const parent = LAYERS[0] as string;

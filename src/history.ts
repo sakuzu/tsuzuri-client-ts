@@ -1275,9 +1275,7 @@ export class UndoHistory {
         step,
         direction,
         written: written.slice(from, at),
-        characters: ops
-          .slice(from, at)
-          .map((op) => (op.type === 'textRestore' ? op.characters : undefined)),
+        characters: ops.slice(from, at).map(charactersOf),
         before,
         alone: parts.length === 1,
       });
@@ -1502,8 +1500,20 @@ export class UndoHistory {
       };
     };
     const renumber = (n: number | null) => (n === null ? null : (change.renumbered.get(n) ?? n));
+    const refOf = (r: BatchRef | null) =>
+      r && (batches.get(batchKey(r.writer, r.batchNumber)) ?? r);
+    const remapMarks = (m: Marks): Marks => ({
+      inEffect: m.inEffect,
+      redo: m.redo && remapIntent(m.redo),
+      markedBy: renumber(m.markedBy),
+      lastRedo: refOf(m.lastRedo),
+      by: refOf(m.by),
+    });
+    /** The keys of the targets of the steps that have other ones, by those before */
+    const keysOf = new Map<Step, Map<TargetKey, TargetKey>>();
     const removed: Step[] = [];
     const cut: [StepTag, StepTag][] = [];
+    const cutSteps = new Set<Step>();
     const follow = (list: Step[]) => {
       removed.push(
         ...remove(
@@ -1513,21 +1523,15 @@ export class UndoHistory {
       );
       for (let i = list.length - 1; i >= 0; i--) {
         const s = list[i] as Step;
+        const keys = new Map<TargetKey, TargetKey>();
         s.targets = targetsOf(s).map((t) => {
-          const lastRedo =
-            t.lastRedo && batches.get(batchKey(t.lastRedo.writer, t.lastRedo.batchNumber));
-          const by = t.by && batches.get(batchKey(t.by.writer, t.by.batchNumber));
           const undo = remapIntent(t.undo);
-          return {
-            ...t,
-            key: typeof t.key === 'string' ? remapKey(t.key) : (intentKey(undo, s.keys) ?? t.key),
-            undo,
-            redo: t.redo && remapIntent(t.redo),
-            markedBy: renumber(t.markedBy),
-            lastRedo: lastRedo ?? t.lastRedo,
-            by: by ?? t.by,
-          };
+          const key =
+            typeof t.key === 'string' ? remapKey(t.key) : (intentKey(undo, s.keys) ?? t.key);
+          if (key !== t.key) keys.set(t.key, key);
+          return { ...t, ...remapMarks(t), key, undo };
         });
+        if (keys.size > 0) keysOf.set(s, keys);
         if (s.writer !== change.previous) continue;
         const again = s.parts.filter((p) => change.renumbered.has(p.batch));
         if (again.length === 0) continue;
@@ -1559,6 +1563,7 @@ export class UndoHistory {
         tail.moved = s.moved;
         list.splice(i + 1, 0, tail);
         cut.push([s.tag, tail.tag]);
+        cutSteps.add(s);
       }
     };
     follow(this.#undo);
@@ -1568,11 +1573,22 @@ export class UndoHistory {
     const failed = new Set(
       change.failed.map((f) => batchKey(change.previous, f.batch.batchNumber)),
     );
+    const made = new Map(change.batches.map((b) => [b.batchNumber, b]));
     for (const [key, a] of actions) {
       const to = batches.get(key);
       // That of a batch the sequencer accepted already waits for it still
-      if (to) this.#actions.set(batchKey(to.writer, to.batchNumber), a);
-      else if (!failed.has(key)) this.#actions.set(key, a);
+      if (!to && failed.has(key)) continue;
+      const operations = to && made.get(to.batchNumber)?.operations;
+      const keys = keysOf.get(a.step);
+      const keyOf = (k: TargetKey) => keys?.get(k) ?? k;
+      this.#actions.set(to ? batchKey(to.writer, to.batchNumber) : key, {
+        ...a,
+        written: a.written.map((of) => of.map(keyOf)),
+        ...(operations && { characters: operations.map(charactersOf) }),
+        before: new Map([...a.before].map(([k, m]) => [keyOf(k), remapMarks(m)])),
+        // One of a step cut in two took back both: it is not dropped to bring one of them back
+        alone: a.alone && !cutSteps.has(a.step),
+      });
     }
     this.#removed(removed);
     for (const [from, tag] of cut) this.#events?.split?.(from, tag);
@@ -2219,6 +2235,11 @@ function selectionOfIds(state: RulesState, ids: readonly string[]): Selection {
   }
   if (others.length > 0) out.ids = others;
   return out;
+}
+
+/** The characters an operation brings back, when it is a `textRestore` */
+function charactersOf(op: Operation): readonly string[] | undefined {
+  return op.type === 'textRestore' ? op.characters : undefined;
 }
 
 /** Puts back the marks of before an undo or a redo on the target of a key of a step it wrote */

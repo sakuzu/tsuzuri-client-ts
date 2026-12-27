@@ -440,15 +440,11 @@ let giveRules: (replica: Replica, make: (confirmed: RulesState) => ReplicaRules)
 export let resetsOf: (replica: Replica) => number;
 
 /**
- * Keeps a waiting batch of the present writer id as accepted at a serial the confirmed state is to
- * reach ({@link Replica.accept}), without applying it though the serial be the next
+ * Tells a replica that it is to take a new writer id once it caught up (the protocol, section 11.5):
+ * another instance may write under the one it has, so a batch of it that does not wait here is of
+ * that instance
  */
-export let keepAsAccepted: (
-  replica: Replica,
-  batchNumber: number,
-  serial: number,
-  stamps?: AcceptedStamps,
-) => void;
+export let leaveWriter: (replica: Replica) => void;
 
 /** Shows the batches that wait of a replica again whole ({@link showWaitingAgain}) */
 let showAgain: (replica: Replica) => void;
@@ -505,6 +501,8 @@ export class Replica {
   #nextBatch: number;
   /** The number the next batch of this writer had at the last reset (0 before one) */
   #resetBatch = 0;
+  /** Whether the replica is to take a new writer id once it caught up ({@link leaveWriter}) */
+  #leavesWriter = false;
   /** How many times it was reset */
   #resets = 0;
   /** What the waiting batches read of the tree (null until it is asked for) */
@@ -542,9 +540,8 @@ export class Replica {
     giveRules = (replica, make) => replica.#useRules(make);
     showAgain = (replica) => replica.#showWaiting();
     resetsOf = (replica) => replica.#resets;
-    keepAsAccepted = (replica, batchNumber, serial, stamps) => {
-      const w = replica.#waiting[replica.#placeOf(batchNumber)];
-      if (w) replica.#keepAsAccepted(w, serial, stamps ?? w.stamps);
+    leaveWriter = (replica) => {
+      replica.#leavesWriter = true;
     };
   }
 
@@ -703,15 +700,11 @@ export class Replica {
     if (serial === this.#confirmed.serial + 1 && this.#rules?.heldBack?.() === undefined) {
       return { received: this.receive({ ...told, ...w.batch, serial }) };
     }
-    this.#keepAsAccepted(w, serial, told);
-    return {};
-  }
-
-  #keepAsAccepted(w: Waiting, serial: number, stamps: AcceptedStamps | undefined): void {
     w.sent = true;
     w.accepted = serial;
-    if (stamps) w.stamps = stamps;
+    if (told) w.stamps = told;
     this.#noteAccepted(w.batch);
+    return {};
   }
 
   /** Notes that the sequencer took a batch of this instance: its writer id, and its attaches */
@@ -1140,11 +1133,12 @@ export class Replica {
    * with the same digest. A batch of a number this instance had used at the last reset that no
    * longer waits is not: it comes back with the batches after the snapshot, which are applied
    * whatever their writer (the protocol, section 12). One of any other number no batch of this
-   * instance waits under is its own, and out of order
+   * instance waits under is its own, and out of order, but once the writer id is to be left
+   * ({@link leaveWriter}): it is then of the other instance
    */
   #isOwn(b: SequencedBatch): boolean {
     const mine = this.#waiting[this.#placeOf(b.batchNumber)]?.batch;
-    if (!mine) return b.batchNumber >= this.#resetBatch;
+    if (!mine) return !this.#leavesWriter && b.batchNumber >= this.#resetBatch;
     const members = this.#members;
     return (
       sameParts(mine, b, members) ||
@@ -1485,6 +1479,7 @@ export class Replica {
     }
     this.#nextBatch = number + 1;
     this.#resetBatch = 0;
+    this.#leavesWriter = false;
     this.failed.push(...failed);
     scratch.clear();
     return {

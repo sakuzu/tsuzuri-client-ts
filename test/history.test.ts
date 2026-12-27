@@ -10,7 +10,7 @@
 
 import type { Value } from '@sakuzu/tabane';
 import { describe, expect, it } from 'vitest';
-import type { Operation } from '../src/batch.js';
+import type { Batch, Operation } from '../src/batch.js';
 import { elementId, recordId } from '../src/ids.js';
 import { MemoryClient, MemorySequencer, syncClients } from '../src/testing.js';
 import { A, AXES, B, C, DRAWING, figure, L1, S, SETTINGS } from './scenarios/common.js';
@@ -492,6 +492,65 @@ describe('a new writer id', () => {
       expect(shown()).toEqual([false, false]);
       syncClients(a, b);
       expect(shown()).toEqual([false, false]);
+    });
+
+    it('keeps the step of the batch made again under the number of one skipped whole', () => {
+      const { hub, clients } = setup(A, B);
+      const [a, b] = clients as [MemoryClient, MemoryClient];
+      const id = recordId(B, 1);
+      a.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.1 }]);
+      a.send();
+      b.edit([{ type: 'create', id, kind: 'layer', place: { parent: null, key: 'W' } }]);
+      b.edit([figure(recordId(B, 4), id, 'V')]);
+      // The first is refused, and the one that writes in the layer it made is taken
+      b.replica.refuse(1, false, 'invalid');
+      b.history.forgetBatch(1);
+      const [second] = b.replica.takeOutgoing();
+      hub.submit(second as Batch);
+      b.edit([figure(recordId(B, 2), L1, 'W')]);
+      b.edit([figure(recordId(B, 3), L1, 'X')]);
+      b.replica.accept(2, 3);
+      expect(change(b, [])).toEqual([1, 2]);
+      syncClients(b);
+      expect(b.received[2]?.applied.skipped?.reason).toBe('parentMissing');
+      const shown = () => [live(b, recordId(D, 1)), live(b, recordId(D, 2))];
+      expect(shown()).toEqual([true, true]);
+      b.history.undo();
+      expect(shown()).toEqual([true, false]);
+      b.history.undo();
+      expect(shown()).toEqual([false, false]);
+    });
+
+    it('puts back the value one of them wrote over, which another writer wrote meanwhile', () => {
+      const { clients } = setup(A, B);
+      const [a, b] = clients as [MemoryClient, MemoryClient];
+      a.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.1 }]);
+      syncClients(a, b);
+      a.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.9 }]);
+      a.send();
+      b.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.5 }]);
+      b.send();
+      expect(change(b, [4])).toEqual([]);
+      syncClients(a, b);
+      expect(b.getShownValue(L1, 'opacity')).toBe(0.5);
+      b.history.undo();
+      expect(b.getShownValue(L1, 'opacity')).toBe(0.9);
+    });
+
+    it('takes back again a step whose undo, made again too, a redo dropped', () => {
+      const { clients } = setup(B);
+      const b = clients[0] as MemoryClient;
+      b.edit([figure(recordId(B, 1), L1, 'V')]);
+      // Sent, and not taken
+      b.replica.takeOutgoing();
+      expect(b.history.undo()).toBeTypeOf('number');
+      change(b, []);
+      const shown = () => live(b, recordId(D, 1));
+      expect(shown()).toBe(false);
+      expect(b.history.redo()).toBe('dropped');
+      expect(shown()).toBe(true);
+      expect(b.history.undo()).not.toBe('unchanged');
+      expect(shown()).toBe(false);
     });
 
     it('takes the marks of an undo from the batch of its writer id', () => {

@@ -307,7 +307,8 @@ function handClient(
   };
   /**
    * Refuses a batch of the writer as of a writer in use, on the connection of now, then on the one
-   * the client opens at once under the same writer id: it takes a new one then
+   * the client opens at once under the same writer id: the one it opens then names a new one, which
+   * the replica takes once it caught up
    */
   const refuseWriterTwice = async (batchNumber: number) => {
     const refused = {
@@ -323,6 +324,9 @@ function handClient(
     runTimers();
     await welcome(opened + 1);
     transport.tell(refused);
+    expect(replica.writer).toBe(A);
+    runTimers();
+    await welcome(opened + 2);
   };
   return {
     refuseWriterTwice,

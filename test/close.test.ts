@@ -372,6 +372,7 @@ describe('a close and an end, in their order', () => {
   function waiting(transport?: (server: ReturnType<typeof sequencer>) => Transport) {
     const server = sequencer();
     const waits: number[] = [];
+    const tasks: (() => void)[] = [];
     const state = { failing: false };
     const c = connected(server, A, {
       ...(transport && { transport: transport(server) }),
@@ -379,12 +380,13 @@ describe('a close and an end, in their order', () => {
         if (state.failing) throw new Error('no ticket');
         return 'token';
       },
-      setTimer: (_task, ms) => {
+      setTimer: (task, ms) => {
         waits.push(ms);
+        tasks.push(task);
       },
     });
     c.connection.onError(() => undefined);
-    return { server, waits, state, c };
+    return { server, waits, tasks, state, c };
   }
 
   it('a transport that tells its end as it is closed: closed, with no end and no wait', async () => {
@@ -500,7 +502,7 @@ describe('a close and an end, in their order', () => {
   });
 
   it('a listener of a new writer id that closes the connection: closed, with no wait', async () => {
-    const { server, waits, c } = waiting();
+    const { server, waits, tasks, c } = waiting();
     await settle(server, c);
     c.connection.onWriterChange(() => c.connection.close());
     server.broadcast({
@@ -510,10 +512,14 @@ describe('a close and an end, in their order', () => {
       reason: 'collision',
       retryable: false,
     });
+    // Told once it caught up on the connection that names the new one
+    await until(() => tasks.length > 0);
+    expect(c.replica.writer).toBe(A);
+    tasks[0]?.();
     await until(() => c.connection.status === 'closed');
     await idle(20);
     expect(c.replica.writer).not.toBe(A);
-    expect(waits).toEqual([]);
+    expect(waits).toEqual([0]);
   });
 
   it('a refusal of the writer id over a transport that tells its end as it is closed: no wait', async () => {
@@ -752,13 +758,15 @@ describe('a listener that closes or connects the connection', () => {
     },
   );
 
-  it('of a new writer id, closing it: the listeners of the refusals are told all the same', async () => {
+  it('of the end a refusal of the writer id makes, closing it: the listeners of the refusals are told all the same', async () => {
     const server = sequencer();
     const a = connected(server, A, { setTimer: () => undefined });
     await settle(server, a);
     let refusals = 0;
     a.connection.onRefusal(() => refusals++);
-    a.connection.onWriterChange(() => a.connection.close());
+    a.connection.subscribeStatus((status) => {
+      if (status === 'offline') a.connection.close();
+    });
     server.broadcast({
       type: 'refused',
       writer: A,

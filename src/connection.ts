@@ -25,8 +25,8 @@
  *   left waiting in the local store for the next instance) or dropped by the product
  *   (`dropAdopted`)
  * - A refusal of the writer id (`collision`: another instance sent other batches under it;
- *   `writerInUse`: another connection holds it) makes the waiting batches again under a new writer
- *   id, and connects again with it. The first `writerInUse` in a row only connects again under the
+ *   `writerInUse`: another connection holds it) connects again with a new writer id, and once
+ *   caught up makes the batches that wait still again under it. The first `writerInUse` in a row only connects again under the
  *   same writer id: its connection before most often holds it, which the sequencer then closed
  * - The blocks the batches attach are fetched as the batches come, and a batch is applied once its
  *   blocks are held (`block-gate.ts`), whether it comes with its serial or an acceptance applies it
@@ -93,12 +93,13 @@ import {
   type AcceptedStamps,
   type AlreadyConfirmedBatch,
   type FailedBatchReason,
-  keepAsAccepted,
+  leaveWriter,
   type ReceivedBatch,
   type RefusalReason,
   type Replica,
   type Reshown,
   type WriterChange,
+  type WriterChangeReason,
 } from './replica.js';
 import { extensionsOf } from './schema.js';
 import { readSnapshot, type Snapshot, sharedBlocksOf } from './snapshot.js';
@@ -468,12 +469,6 @@ export class Connection {
   readonly #slicer: TaskSlicer;
   readonly #due = new Map<number, Due>();
   /**
-   * What told the serial of each batch of the present writer id not applied yet, by its number: an
-   * acceptance, or a batch of `batches`. Kept after the connection ends, as what is due is not: a
-   * batch the sequencer took is not made again under another writer id
-   */
-  readonly #told = new Map<number, { readonly serial: number; readonly due: Due }>();
-  /**
    * The batches asked for that may still come: those after `from`, up to the first due then (`to`),
    * or up to the serial of the welcome (null, for the hello, until the replica has it)
    */
@@ -555,6 +550,12 @@ export class Connection {
   #foldTurn = 0;
   /** The confirmed state whose records could not be folded (`foldRecords` threw): they are left */
   #unfoldable: RulesState | null = null;
+  /**
+   * The writer id the replica is to take, and why: the connection names it already, and the batches
+   * that wait are made again under it once the replica caught up. Until then one the sequencer took
+   * under the writer id before comes with the others, and waits no more. Null for none
+   */
+  #nextWriter: { readonly writer: string; readonly reason: WriterChangeReason } | null = null;
   /** Whether the next presence sent again follows the batches made again under a new writer id */
   #remade = false;
   /**
@@ -828,7 +829,10 @@ export class Connection {
     return subscribe(this.#alreadyConfirmedListeners, listener);
   }
 
-  /** Hears that the waiting batches were made again under a new writer id */
+  /**
+   * Hears that the replica took a new writer id, the batches that waited still made again under it:
+   * once caught up on the connection that names it
+   */
   onWriterChange(listener: (change: WriterChange) => void): () => void {
     return subscribe(this.#writerListeners, listener);
   }
@@ -1054,7 +1058,7 @@ export class Connection {
       type: 'hello',
       protocol: PROTOCOL,
       document: this.#options.document,
-      writer: this.#replica.writer,
+      writer: this.#nextWriter?.writer ?? this.#replica.writer,
       ...(adopt.length > 0 && { adopt }),
       seen: this.#replica.confirmed.serial,
       schema: { name: schema.name, version: schema.version },
@@ -1092,9 +1096,7 @@ export class Connection {
             passedOver.push(batch);
             continue;
           }
-          const due: Due = { batch };
-          this.#due.set(batch.serial, due);
-          this.#noteTold(batch.serial, due);
+          this.#due.set(batch.serial, { batch });
           came.push(batch);
         }
         // The blocks they attach are fetched now, before their turn
@@ -1124,7 +1126,6 @@ export class Connection {
         const serial = m.serial as number;
         const due: Due = { accepted };
         this.#due.set(serial, due);
-        this.#noteTold(serial, due);
         // The blocks its batch attaches are fetched now, before its turn, as for those of
         // `batches`: not for a serial passed (a snapshot being opened holds it, or it is old),
         // whose batch is not applied
@@ -1188,9 +1189,9 @@ export class Connection {
           if (told === 'same') this.close();
           return;
         }
-        // Another connection holds the writer id: the replica takes a new one, whatever a listener
+        // Another connection holds the writer id: the next one names a new one, whatever a listener
         // did
-        if (closing.reason === 'writerInUse') this.#changeWriter('writerInUse');
+        if (closing.reason === 'writerInUse') this.#leaveWriter('writerInUse');
         return;
       }
       default:
@@ -1236,9 +1237,6 @@ export class Connection {
     this.#welcome = welcome;
     this.#welcomedIn = this.#session;
     this.#target = welcome.serial;
-    // A sequencer that lost its last batches gives them no more: they are sent to it again
-    for (const [n, { serial }] of [...this.#told])
-      if (serial > welcome.serial) this.#told.delete(n);
     // The batches the writer makes keep within the limit the sequencer tells
     this.#replica.batchBytes = welcome.limits.batchBytes;
     if (this.#permission(welcome.readOnly) !== 'same') return;
@@ -1727,7 +1725,6 @@ export class Connection {
       const { writer, batchNumber, stamps } = due.accepted;
       if (writer === this.#replica.writer) {
         const { received, alreadyConfirmed } = this.#replica.accept(batchNumber, serial, stamps);
-        this.#told.delete(batchNumber);
         if (received) this.#received(received);
         if (alreadyConfirmed) {
           this.#forget(writer, batchNumber);
@@ -1799,36 +1796,25 @@ export class Connection {
   }
 
   /**
-   * The batches adopted that what is due tells the sequencer gave a serial already, by
-   * `writer/number`: an acceptance, or a batch of `batches` of the same digest
+   * The batches, of the writer and adopted, that what is due tells the sequencer gave a serial
+   * already, by `writer/number`: an acceptance, or a batch of `batches` of the same digest
    */
-  #adoptedWithSerial(): Set<string> {
+  #dueWithSerial(): Set<string> {
     const out = new Set<string>();
     for (const due of this.#due.values()) {
-      if ('accepted' in due) out.add(batchKey(due.accepted.writer, due.accepted.batchNumber));
-      else if (this.#adoptedOf(due.batch)) out.add(keyOf(due.batch));
+      if ('accepted' in due) {
+        out.add(batchKey(due.accepted.writer, due.accepted.batchNumber));
+        continue;
+      }
+      const b = due.batch;
+      const own =
+        b.writer === this.#replica.writer &&
+        this.#replica.waiting.some(
+          (w) => w.batchNumber === b.batchNumber && this.#sameDigest(w, b),
+        );
+      if (own || this.#adoptedOf(b)) out.add(keyOf(b));
     }
     return out;
-  }
-
-  /** Notes what told the serial of a batch of the present writer id */
-  #noteTold(serial: number, due: Due): void {
-    const { writer, batchNumber } = 'accepted' in due ? due.accepted : due.batch;
-    if (writer === this.#replica.writer) this.#told.set(batchNumber, { serial, due });
-  }
-
-  /**
-   * The waiting batches of the present writer id the sequencer gave a serial already, on this
-   * connection or on one before: a batch of `batches` of another digest is of another instance
-   */
-  #waitingWithSerial(): { readonly batch: Batch; readonly serial: number; readonly due: Due }[] {
-    if (this.#told.size === 0) return [];
-    const waiting = this.#waitingByNumber();
-    return [...this.#told].flatMap(([batchNumber, { serial, due }]) => {
-      const batch = waiting.get(batchNumber);
-      if (!batch || ('batch' in due && !this.#sameDigest(batch, due.batch))) return [];
-      return [{ batch, serial, due }];
-    });
   }
 
   /**
@@ -1899,17 +1885,17 @@ export class Connection {
    * major version of the schema: the replica is closed, every waiting batch is put as failed in the
    * local store, and the batches adopted not settled yet fail too (they would be adopted and sent
    * again at every opening otherwise). A batch the sequencer gave a serial already (its acceptance
-   * came, or it came with `batches`, and was not applied yet) is not: it leaves the local store, as
+   * came, or it came with `batches`, and waits for its turn) is not: it leaves the local store, as
    * the protocol keeps a batch there until it has its serial (section 17), and one adopted settles
    * as accepted, with nothing applied. So does an own batch the replica kept as accepted
    * (`Replica.close`)
    */
   #closeSchema(): void {
-    const served = this.#adoptedWithSerial();
-    for (const { batch } of this.#waitingWithSerial()) {
-      this.#replica.dropConfirmed(batch.batchNumber);
+    const served = this.#dueWithSerial();
+    const writer = this.#replica.writer;
+    for (const b of this.#replica.waiting) {
+      if (b.writer === writer && served.has(keyOf(b))) this.#replica.dropConfirmed(b.batchNumber);
     }
-    this.#told.clear();
     this.#replica.close('schema');
     this.#keep();
     for (const batch of [...this.#adopted.values()]) {
@@ -1960,7 +1946,6 @@ export class Connection {
    */
   #received(r: ReceivedBatch): void {
     if (r.own) {
-      if (r.batch.writer === this.#replica.writer) this.#told.delete(r.batch.batchNumber);
       // One skipped whole is kept for the writer: it is put as failed at once, in place of its
       // row, so that a stop before the end of the batches due loses no row
       if (r.applied.skipped) this.#keep();
@@ -2011,6 +1996,7 @@ export class Connection {
     if (this.#replica.confirmed.serial < this.#target) return;
     // The hello is answered: a gap that follows is asked for, also at the serial it named
     if (this.#asked?.to === null) this.#asked = null;
+    if (this.#nextWriter && this.#changeWriter(this.#nextWriter) !== 'same') return;
     // What follows is left when a listener closed or connected it: the presence that waits for the
     // batches made again stays marked to be sent once online
     if (this.#setStatus('online') !== 'same') return;
@@ -2044,17 +2030,11 @@ export class Connection {
         this.#ended(this.#session, 0);
         this.#options.transport.close();
       } else if (WRITER_REFUSALS.has(reason)) {
-        // The writer id cannot be used: the waiting batches are made again under a new one,
-        // which the connection names when it opens again
-        // The sequencer holds another batch of the number refused as a collision
-        if (reason === 'collision') this.#told.delete(refusal.batchNumber);
-        const told = this.#changeWriter(reason as 'collision' | 'writerInUse');
-        // Ended first, to connect again at once: what the transport tells as it closes is left.
-        // The listeners of the refusals are told below, whatever a listener did
-        if (told === 'same') {
-          this.#ended(this.#session, 0);
-          this.#options.transport.close();
-        }
+        // The writer id cannot be used: the connection opens again at once, and names a new one.
+        // Ended first: what the transport tells as it closes is left
+        this.#leaveWriter(reason as WriterChangeReason);
+        this.#ended(this.#session, 0);
+        this.#options.transport.close();
       } else if (refusal.retryable) {
         // Sent again after a while; its blocks put again when the sequencer does not hold them
         if (reason === 'blockMissing') {
@@ -2115,52 +2095,38 @@ export class Connection {
   }
 
   /**
-   * Keeps the batches of the writer the sequencer gave a serial already as accepted: they wait for
-   * another task or for a block, or the connection that told their serials ended. They come again
-   * with their serials, and made again under another writer id they would be there twice. Returns
-   * those the confirmed state holds already, which wait no more
+   * The writer id of the replica cannot be used: the next connection names a new one, which the
+   * replica takes once it caught up on it ({@link #changeWriter}, the protocol, section 11.5)
    */
-  #keepTold(): AlreadyConfirmedBatch[] {
-    const already: AlreadyConfirmedBatch[] = [];
-    for (const { batch, serial, due } of this.#waitingWithSerial()) {
-      const stamps = 'accepted' in due ? due.accepted.stamps : undefined;
-      if (serial > this.#replica.confirmed.serial) {
-        keepAsAccepted(this.#replica, batch.batchNumber, serial, stamps);
-        // Its acceptance names the writer id before: the batch itself has its turn in place of it
-        if (this.#due.get(serial) === due) {
-          this.#due.set(serial, { batch: { ...stamps, ...batch, serial } });
-        }
-        continue;
-      }
-      const held = this.#replica.dropConfirmed(batch.batchNumber);
-      if (held) already.push(held);
-    }
-    this.#told.clear();
-    return already;
+  #leaveWriter(reason: WriterChangeReason): void {
+    // After a collision the writer id before is that of another instance, whatever came since
+    const collided = this.#nextWriter?.reason === 'collision';
+    this.#nextWriter = {
+      writer: generateClientWriterId(),
+      reason: collided ? 'collision' : reason,
+    };
+    leaveWriter(this.#replica);
   }
 
   /**
-   * Makes the waiting batches again under a new writer id. The local store is given the change in
-   * one call when it takes one (`LocalBatchStore.changeWriter`), the batches kept for the writer
-   * before it put first
+   * Makes the waiting batches again under the new writer id the connection named. The local store
+   * is given the change in one call when it takes one (`LocalBatchStore.changeWriter`), the batches
+   * kept for the writer before it put first
    */
-  #changeWriter(reason: 'collision' | 'writerInUse'): Told {
+  #changeWriter({ writer, reason }: { writer: string; reason: WriterChangeReason }): Told {
+    this.#nextWriter = null;
     const store = this.#options.localBatches;
     if (store) {
       this.#failedLeave();
       this.#keepFailed(store);
     }
-    const already = this.#keepTold();
     const before = this.#replica.waiting;
-    const change = this.#replica.changeWriter(generateClientWriterId(), { reason });
+    const change = this.#replica.changeWriter(writer, { reason });
     if (store) this.#keepChange(store, before, change);
     this.#sent.clear();
     this.#remade = change.batches.length > 0;
     this.#keep();
     return this.#tell(() => {
-      for (const confirmed of already) {
-        for (const listener of [...this.#alreadyConfirmedListeners]) listener(confirmed);
-      }
       for (const listener of [...this.#writerListeners]) listener(change);
     });
   }

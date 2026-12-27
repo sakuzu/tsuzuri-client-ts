@@ -1199,7 +1199,7 @@ export class MemoryRulesState implements RulesState {
   /**
    * Makes a record that cannot be a row an object that holds all it has. It may be written over a row
    * it reads the rest from, or be a row that is to leave its page: it would keep the page. Returns
-   * the number of the elements of the shapes copied
+   * the number of the elements of its shapes and of the characters of its texts copied
    */
   #cutLoose(id: string): number {
     const old = this.#records.get(id);
@@ -1221,6 +1221,7 @@ export class MemoryRulesState implements RulesState {
     this.#records.set(id, own);
     let copied = 0;
     for (const shape of own.shapes.values()) copied += shape.index.size;
+    for (const text of own.texts?.values() ?? []) copied += text.characters.length;
     return copied;
   }
 

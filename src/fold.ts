@@ -47,7 +47,7 @@ export interface FoldState {
   leaveSmall(kind: string): string[];
   /**
    * Makes a record that cannot be folded an object that holds no page: the number of the elements
-   * of its shapes that were copied
+   * of its shapes and of the characters of its texts that were copied
    */
   cutLoose(id: string): number;
 }
@@ -113,7 +113,7 @@ export class RecordFolder {
     const rows: FoldedRow[] = [];
     let kind: string | null = null;
     let points = 0;
-    /** The elements copied of the records that cannot be folded */
+    /** What was copied of the records that cannot be folded */
     let copied = 0;
     const end = Math.min(this.#sorted.length, this.#next + PAGE_ROWS);
     for (; this.#next < end && copied < PAGE_POINTS; this.#next++) {
