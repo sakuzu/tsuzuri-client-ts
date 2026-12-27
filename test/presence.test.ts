@@ -238,6 +238,57 @@ describe('the presence of a writer', () => {
   });
 });
 
+describe('the presence of another writer that waits for its serial', () => {
+  let serial = 0;
+  const taken = () => {
+    serial = 0;
+    const p = new Presence({ getConfirmedSerial: () => serial, getWriter: () => A });
+    const told: (Pick<ShownPresence, 'state' | 'drags'> | null)[] = [];
+    p.subscribe((_, shown) => told.push(shown && { state: shown.state, drags: shown.drags }));
+    const receive = (m: Record<string, Value>) => p.receive({ type: 'presence', writer: B, ...m });
+    const reach = (to: number) => {
+      serial = to;
+      p.confirm();
+    };
+    return { told, receive, reach };
+  };
+
+  it('is never shown over a value that came after it', () => {
+    const { told, receive, reach } = taken();
+    receive({ state: { cursor: 1 }, serial: 2 });
+    // The sequencer passed the one before on: the later one follows no batch
+    receive({ state: { cursor: 2 } });
+    receive({ state: { tool: 'pen' } });
+    expect(told).toEqual([{ state: { tool: 'pen' }, drags: {} }]);
+    reach(2);
+    expect(told.at(-1)).toEqual({ state: { tool: 'pen', cursor: 2 }, drags: {} });
+  });
+
+  it('waits no longer than what holds a member of it', () => {
+    const { told, receive, reach } = taken();
+    receive({ state: { cursor: 1 }, serial: 2 });
+    receive({ drags: { grab: 1 }, serial: 4 });
+    receive({ state: { cursor: 2 } });
+    reach(2);
+    expect(told).toEqual([{ state: { cursor: 2 }, drags: {} }]);
+    reach(4);
+    expect(told.at(-1)).toEqual({ state: { cursor: 2 }, drags: { grab: 1 } });
+  });
+
+  it('sets every member when it is whole: it waits for all before it, and all after it for it', () => {
+    const { told, receive, reach } = taken();
+    receive({ drags: { grab: 1 }, serial: 1 });
+    reach(1);
+    receive({ drags: { grab: null }, serial: 3 });
+    receive({ state: { cursor: 1 }, whole: true });
+    receive({ state: { tool: 'pen' } });
+    // What it drags stays until the batch that writes it
+    expect(told).toEqual([{ state: {}, drags: { grab: 1 } }]);
+    reach(3);
+    expect(told.at(-1)).toEqual({ state: { cursor: 1, tool: 'pen' }, drags: {} });
+  });
+});
+
 describe('the bytes of the presence of this writer, counted member by member', () => {
   const LIMIT = 100_000;
   const link: PresenceLink = { send: () => {}, getFollowed: () => null };

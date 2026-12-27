@@ -19,8 +19,9 @@
  * - The presence of each other writer is held member by member: a presence sets the members it
  *   names and takes away those of null, and `whole` takes away every member it does not name. A
  *   presence with `serial` is shown once the confirmed state reached that serial, and what was
- *   shown before stays until then; meanwhile, the last value of each member only waits. A writer
- *   that shows no member any more is gone
+ *   shown before stays until then; meanwhile, the last value of each member only waits. A later
+ *   presence that sets a member that waits waits with it, so that the value before never comes back
+ *   over it. A writer that shows no member any more is gone
  * - When the connection ends, the presence of the others is forgotten (each is told gone): the
  *   sequencer sends it again on the next connection
  * - The sequencer tells the most bytes of the presence of one writer (`presenceBytes` of its
@@ -93,7 +94,7 @@ export interface PresenceTerms {
 
 /** A presence of another writer that waits for the confirmed state to reach its serial */
 interface Waiting {
-  readonly serial: number;
+  serial: number;
   readonly whole: boolean;
   readonly user: Value | undefined;
   state: Map<string, Value | null>;
@@ -280,13 +281,11 @@ export class Presence {
       state: membersOf(m.state),
       drags: membersOf(m.drags),
     };
-    if (entry.serial > this.#options.getConfirmedSerial()) {
-      this.#wait(writer, entry);
-      return;
+    for (const w of this.#waiting.get(writer) ?? []) {
+      if (setSameMember(w, entry)) entry.serial = Math.max(entry.serial, w.serial);
     }
-    // A presence whole in the place of what waited; one of other members as it comes
-    if (entry.whole) this.#waiting.delete(writer);
-    this.#show(writer, entry);
+    if (entry.serial > this.#options.getConfirmedSerial()) this.#wait(writer, entry);
+    else this.#show(writer, entry);
   }
 
   /** The confirmed state moved: the presences that waited for it are shown */
@@ -301,8 +300,8 @@ export class Presence {
   }
 
   /**
-   * Keeps a presence that waits: of each member the last value only, and a `whole` in the place of
-   * what waited before it
+   * Keeps a presence that waits, in the order of the serials: of each member the last value only,
+   * and a `whole` in the place of what waited before it
    */
   #wait(writer: string, entry: Waiting): void {
     let list = this.#waiting.get(writer);
@@ -315,7 +314,8 @@ export class Presence {
       for (const name of entry.drags.keys()) w.drags.delete(name);
     }
     const left = list.filter((w) => w.whole || w.state.size > 0 || w.drags.size > 0);
-    list.splice(0, list.length, ...left, entry);
+    const after = left.filter((w) => w.serial > entry.serial);
+    list.splice(0, list.length, ...left.slice(0, left.length - after.length), entry, ...after);
   }
 
   #show(writer: string, entry: Waiting): void {
@@ -429,6 +429,14 @@ export class Presence {
     this.#drags.clear();
     for (const [k, v] of drags) this.#drags.set(k, v);
   }
+}
+
+/** Whether two presences of a writer set a member of the same name (a whole one sets every member) */
+function setSameMember(a: Waiting, b: Waiting): boolean {
+  if (a.whole || b.whole) return true;
+  for (const name of a.state.keys()) if (b.state.has(name)) return true;
+  for (const name of a.drags.keys()) if (b.drags.has(name)) return true;
+  return false;
 }
 
 /** The canonical bytes of an object holding, under one key, an object with no key */

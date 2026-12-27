@@ -370,6 +370,34 @@ describe('the example of a server', () => {
     expect(reader.answers.at(-1)).toMatchObject({ type: 'refused', reason: 'readOnly' });
   });
 
+  it('looks at what it took before at what the connection may write', async () => {
+    const first = raw();
+    await first.send(hello());
+    await first.send(batch(1));
+    await first.send(batch(3));
+    // A connection that names another writer only: of the same user, and of another
+    for (const named of [{ writer: V }, { writer: '1DDDDDDDDDDDD', credential: 'ben' }]) {
+      const other = raw();
+      await other.send(hello(named));
+      await other.send(batch(1));
+      expect(other.answers.at(-1)).toMatchObject({ type: 'accepted', serial: 1 });
+      await other.send(batch(1, { purpose: 'other' }));
+      expect(other.answers.at(-1)).toMatchObject({ type: 'refused', reason: 'collision' });
+      await other.send(batch(2));
+      expect(other.answers.at(-1)).toMatchObject({ type: 'refused', reason: 'unverifiable' });
+      await other.send(batch(4));
+      expect(other.answers.at(-1)).toMatchObject({ type: 'refused', reason: 'invalid' });
+      other.end();
+    }
+    // One that adopts it while another user holds it
+    const adopts = raw();
+    await adopts.send(hello({ writer: V, adopt: [W], credential: 'ben' }));
+    await adopts.send(batch(2));
+    expect(adopts.answers.at(-1)).toMatchObject({ type: 'refused', reason: 'unverifiable' });
+    await adopts.send(batch(4));
+    expect(adopts.answers.at(-1)).toMatchObject({ type: 'refused', reason: 'writerInUse' });
+  });
+
   it('refuses a batch it could read and not hand on', async () => {
     const nested = (depth: number) => {
       let v: unknown = 1;
@@ -379,7 +407,11 @@ describe('the example of a server', () => {
     const c = raw();
     await c.send(hello());
     // The bytes of batches no writer of the package writes: the members are numbers (11.8)
-    const frame = (batchNumber: number, operation: Record<string, unknown>) =>
+    const frame = (
+      batchNumber: number,
+      operation: Record<string, unknown>,
+      more: Record<string, unknown> = {},
+    ) =>
       c.frame(
         encodeCanonicalValue({
           '0': 'batch',
@@ -389,6 +421,7 @@ describe('the example of a server', () => {
           '12': 0,
           '13': 'edit',
           '14': [operation],
+          ...more,
         } as ValueObject),
       );
     const set = (value: unknown) => ({ '0': 'set', '1': [0, 1], '2': 'text', '3': value });
@@ -402,6 +435,9 @@ describe('the example of a server', () => {
       await frame(i + 1, operation);
       expect(c.answers.at(-1)).toMatchObject({ batchNumber: i + 1, reason: 'invalid' });
     }
+    // One the batch itself holds, which its digest would not count
+    await frame(5, set(1), { '99': 1 });
+    expect(c.answers.at(-1)).toMatchObject({ batchNumber: 5, reason: 'invalid' });
     await frame(5, set(nested(27)));
     expect(c.answers.at(-1)).toMatchObject({ type: 'accepted', serial: 1 });
     c.end();

@@ -105,6 +105,8 @@ const isBatch = (m) =>
   Array.isArray(m.operations) &&
   m.operations.every((o) => isObject(o) && typeof o.type === 'string') &&
   (m.time === undefined || typeof m.time === 'number') &&
+  // A number nobody gave a name (11.8). One in an operation is found by `canBeSent`
+  !Object.keys(m).some((name) => /^\d+$/.test(name)) &&
   (m.previousWriters === undefined ||
     (isListOfWriters(m.previousWriters) &&
       m.previousWriters.length > 0 &&
@@ -411,7 +413,6 @@ class Connection {
     /** Refuses the batch, for good unless `more` says so (11.6) @param {string} reason @param {Message} [more] */
     const refuse = (reason, more) =>
       this.send({ type: 'refused', writer, batchNumber, retryable: false, reason, ...more });
-    if (!this.writers.includes(writer) && !this.inUse.has(writer)) return refuse('invalid');
     if (!isBatch(message)) return refuse('invalid');
     /** @type {Batch} */
     const batch = {
@@ -424,7 +425,8 @@ class Connection {
       ...(time !== undefined && { time }),
     };
 
-    // A batch it has is answered as before: the replica did not hear the first answer
+    // A batch it has is answered as before, whatever the connection may write now: the replica did
+    // not hear the first answer. So what was taken is looked at first (11.5, step 1)
     const before = document.taken(batch);
     if (before) {
       if (before.digest !== Buffer.from(batchDigest(batch)).toString('hex')) {
@@ -432,8 +434,9 @@ class Connection {
       }
       return this.send({ type: 'accepted', writer, batchNumber, serial: before.serial });
     }
-    if (this.inUse.has(writer)) return refuse('writerInUse');
     if (batchNumber <= document.highestOf(writer)) return refuse('unverifiable');
+    if (this.inUse.has(writer)) return refuse('writerInUse');
+    if (!this.writers.includes(writer)) return refuse('invalid');
     if (this.#readOnly) return refuse('readOnly');
     /** @param {string} w */
     const isOwn = (w) => document.ownerOf(w) === this.user;

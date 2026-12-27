@@ -165,6 +165,21 @@ function missing(): Scenario {
   };
 }
 
+/** The form of a place is checked after its record is looked up, unlike that of the operation */
+function missingPlace(): Scenario {
+  const q = new Seq().setup();
+  q.add(A, 1, [figure(rid(A, 1), L1, 'V')]);
+  q.add(A, 1, [{ type: 'place', id: rid(A, 9), parent: L1, key: '!' }]);
+  q.add(A, 1, [{ type: 'place', id: rid(A, 1), parent: L1, key: '!' }]);
+  return {
+    name: 'check-missing-place',
+    description:
+      'A move to a place whose key is malformed. Of a record that was never made it is missing, whatever the key is: the form of a place is checked after the record. Of a record that is there it is invalid.',
+    batches: q.batches,
+    expect: ['ok', 'ok', { skip: 'missing', op: 0 }, { skip: 'invalid', op: 0 }],
+  };
+}
+
 function notPlaceable(): Scenario {
   const q = new Seq().setup();
   q.add(A, 1, [
@@ -680,6 +695,7 @@ export const scenarios: Scenario[] = [
   writeDeleted(),
   composeAtomic(),
   missing(),
+  missingPlace(),
   notPlaceable(),
   serverOnly(),
   invalid(),
