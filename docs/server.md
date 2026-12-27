@@ -164,17 +164,18 @@ meanwhile would otherwise be missing, or come twice.
 
 For each batch, the example asks in this order:
 
-1. Did the connection name the writer, and has the batch its form (section 6.1)?
+1. Has the batch its form (section 6.1), with no member under a number nobody named (section 11.8)?
 2. Does the log hold a batch of this writer and number? Then, with the same digest, it is one sent
-   again since its answer was lost: it is answered `accepted` with the serial it had. With another
-   digest it is a `collision`
-3. May it write: does the connection hold the writer, is the number above those taken of it, may the
-   user write, and are the previous writers it names those of the user?
+   again since its answer was lost: it is answered `accepted` with the serial it had, whatever the
+   connection may write now. With another digest it is a `collision`. When the log holds none, but
+   took a higher number of the writer, it cannot tell, and the batch is `unverifiable`
+3. May it write: does the connection hold the writer, may the user write, and are the previous
+   writers it names those of the user?
 4. Can the server serve it: no operation that only a server writes (`replace` and `migrate`), none
    that needs what the server does not have (`attach`), and no more bytes than the limit
 
-A `no` to 1, 3 or 4 is a `refused` with its reason (section 11.6), and the connection stays. Else the
-batch gets its serial:
+The order is that of section 11.5. A `no` to 1, 3 or 4 is a `refused` with its reason (section 11.6),
+as `collision` and `unverifiable` are, and the connection stays. Else the batch gets its serial:
 
 ```js
     /** @type {KeptBatch} */

@@ -281,21 +281,28 @@ export class Presence {
       state: membersOf(m.state),
       drags: membersOf(m.drags),
     };
+    const link = this.#link;
+    // What the serial reached and was not shown yet is of before
+    this.confirm();
+    // A listener ended the connection it came on
+    if (this.#link !== link) return;
     for (const w of this.#waiting.get(writer) ?? []) {
       if (setSameMember(w, entry)) entry.serial = Math.max(entry.serial, w.serial);
     }
     if (entry.serial > this.#options.getConfirmedSerial()) this.#wait(writer, entry);
-    else this.#show(writer, entry);
+    else this.#show(writer, [entry]);
   }
 
   /** The confirmed state moved: the presences that waited for it are shown */
   confirm(): void {
     const serial = this.#options.getConfirmedSerial();
     for (const [writer, list] of [...this.#waiting]) {
-      while (list.length > 0 && (list[0] as Waiting).serial <= serial) {
-        this.#show(writer, list.shift() as Waiting);
-      }
+      // A listener told of the writer before ended the connection
+      if (this.#waiting.get(writer) !== list) continue;
+      const later = list.findIndex((w) => w.serial > serial);
+      const reached = list.splice(0, later < 0 ? list.length : later);
       if (list.length === 0) this.#waiting.delete(writer);
+      if (reached.length > 0) this.#show(writer, reached);
     }
   }
 
@@ -318,33 +325,37 @@ export class Presence {
     list.splice(0, list.length, ...left.slice(0, left.length - after.length), entry, ...after);
   }
 
-  #show(writer: string, entry: Waiting): void {
+  /**
+   * Shows presences of a writer, in their order, and tells the listeners once. A member a `whole`
+   * does not name stays while a later value of it waits: the value of the `whole` was dropped for it
+   */
+  #show(writer: string, entries: readonly Waiting[]): void {
     // A presence without whole that names no member changes nothing
-    if (!entry.whole && entry.state.size === 0 && entry.drags.size === 0) return;
-    let other = this.#others.get(writer);
-    if (!other) {
-      other = { user: entry.user, state: new Map(), drags: new Map() };
-      this.#others.set(writer, other);
-    }
-    if (entry.user !== undefined) other.user = entry.user;
-    if (entry.whole) {
-      other.state.clear();
-      other.drags.clear();
-    }
-    for (const [from, into] of [
-      [entry.state, other.state],
-      [entry.drags, other.drags],
-    ] as const) {
-      for (const [name, value] of from) {
-        if (value === null) into.delete(name);
-        else into.set(name, value);
+    const changes = entries.filter((w) => w.whole || w.state.size > 0 || w.drags.size > 0);
+    if (changes.length === 0) return;
+    const held = this.#others.get(writer);
+    const other: Other = held ?? { user: undefined, state: new Map(), drags: new Map() };
+    const later = this.#waiting.get(writer) ?? [];
+    for (const entry of changes) {
+      if (entry.user !== undefined) other.user = entry.user;
+      for (const part of ['state', 'drags'] as const) {
+        const into = other[part];
+        if (entry.whole) {
+          for (const name of [...into.keys()]) {
+            if (!later.some((w) => w[part].has(name))) into.delete(name);
+          }
+        }
+        for (const [name, value] of entry[part]) {
+          if (value === null) into.delete(name);
+          else into.set(name, value);
+        }
       }
     }
     if (other.state.size === 0 && other.drags.size === 0) {
-      this.#others.delete(writer);
-      this.#tell(writer, null);
+      if (this.#others.delete(writer)) this.#tell(writer, null);
       return;
     }
+    this.#others.set(writer, other);
     this.#tell(writer, this.#shown(writer));
   }
 

@@ -106,7 +106,7 @@ const isBatch = (m) =>
   m.operations.every((o) => isObject(o) && typeof o.type === 'string') &&
   (m.time === undefined || typeof m.time === 'number') &&
   // A number nobody gave a name (11.8). One in an operation is found by `canBeSent`
-  !Object.keys(m).some((name) => /^\d+$/.test(name)) &&
+  !Object.keys(m).some((name) => /^(0|[1-9]\d{0,8})$/.test(name)) &&
   (m.previousWriters === undefined ||
     (isListOfWriters(m.previousWriters) &&
       m.previousWriters.length > 0 &&

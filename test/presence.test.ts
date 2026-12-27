@@ -246,11 +246,15 @@ describe('the presence of another writer that waits for its serial', () => {
     const told: (Pick<ShownPresence, 'state' | 'drags'> | null)[] = [];
     p.subscribe((_, shown) => told.push(shown && { state: shown.state, drags: shown.drags }));
     const receive = (m: Record<string, Value>) => p.receive({ type: 'presence', writer: B, ...m });
-    const reach = (to: number) => {
+    /** The confirmed state moves, and the presence is not told so */
+    const move = (to: number) => {
       serial = to;
+    };
+    const reach = (to: number) => {
+      move(to);
       p.confirm();
     };
-    return { told, receive, reach };
+    return { presence: p, told, receive, reach, move };
   };
 
   it('is never shown over a value that came after it', () => {
@@ -285,7 +289,49 @@ describe('the presence of another writer that waits for its serial', () => {
     // What it drags stays until the batch that writes it
     expect(told).toEqual([{ state: {}, drags: { grab: 1 } }]);
     reach(3);
-    expect(told.at(-1)).toEqual({ state: { cursor: 1, tool: 'pen' }, drags: {} });
+    expect(told.slice(1)).toEqual([{ state: { cursor: 1, tool: 'pen' }, drags: {} }]);
+  });
+
+  it('is not told gone when a later value of its member waits', () => {
+    const { told, receive, reach } = taken();
+    receive({ state: { cursor: 0 } });
+    receive({ state: { cursor: 1 }, whole: true, serial: 3 });
+    receive({ state: { cursor: 2 } });
+    reach(3);
+    expect(told.slice(1)).toEqual([{ state: { cursor: 2 }, drags: {} }]);
+    // The later value follows a later batch: what was shown before stays until then
+    receive({ state: { cursor: 3, tool: 'pen' }, whole: true, serial: 5 });
+    receive({ state: { cursor: 4 }, serial: 6 });
+    reach(5);
+    expect(told.at(-1)).toEqual({ state: { cursor: 2, tool: 'pen' }, drags: {} });
+    reach(6);
+    expect(told.at(-1)).toEqual({ state: { cursor: 4, tool: 'pen' }, drags: {} });
+    expect(told).not.toContain(null);
+  });
+
+  it('is shown before one that came after its serial was reached, though it was not told so', () => {
+    const { told, receive, reach, move } = taken();
+    receive({ state: { cursor: 1 }, serial: 2 });
+    move(2);
+    receive({ state: { cursor: 2 } });
+    receive({ state: { cursor: 3 }, serial: 4 });
+    move(4);
+    receive({ whole: true });
+    reach(4);
+    expect(told.map((t) => t?.state.cursor)).toEqual([1, 2, 3, undefined]);
+    expect(told.at(-1)).toBeNull();
+  });
+
+  it('is forgotten when a listener ends the connection meanwhile', () => {
+    const { presence, told, receive, reach } = taken();
+    receive({ state: { cursor: 1 }, serial: 2 });
+    receive({ writer: C, state: { cursor: 1 }, serial: 2 });
+    presence.subscribe((_, shown) => {
+      if (shown) presence.disconnect();
+    });
+    reach(2);
+    expect(told).toEqual([{ state: { cursor: 1 }, drags: {} }, null]);
+    expect(presence.listOthers().size).toBe(0);
   });
 });
 
