@@ -48,6 +48,9 @@ It changes:
   of another writer. Before, it threw, and the connection stopped. When such a batch shows that
   another instance writes under the writer id, the `Connection` takes a new one as after
   `collision`, before it sends what waits
+- What a replica throws as a `Connection` gives it a batch is told to the listeners of
+  `subscribeStall` only, when there is one. Before, it was thrown out of the message too, and a page
+  told an uncaught error each time a version was restored
 - A redo of a step undone before it was sent works when the step added points, parts or characters.
   Before, it threw each time. When a step so undone would be skipped whole at its redo, it leaves the
   history, and the redo gives `unchanged`; before, each redo threw at it, as it does still for an

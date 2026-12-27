@@ -622,13 +622,12 @@ export class Connection {
    * that come after it are kept due, unapplied, and the replica is not given the batch again until
    * the connection goes on ({@link applyDue}), says hello on a new connection, or opens a
    * snapshot (a `reset`, or {@link resetFrom}). An own batch accepted at the next serial that the
-   * replica keeps as accepted without applying it stops it so too. What the replica threw goes
-   * where it went before the connection stopped (out of the message, to the transport); the
-   * connection tells that it stopped once ({@link subscribeStall}). Out of the message of a
-   * transport over a WebSocket, it leaves the handler of the frame: the frames the transport
-   * holds already, not read yet, are read as the next frame comes. A batch due that the replica
-   * throws at as soon as it opened from a snapshot is told to the listeners only (written to the
-   * console when none hears it): the opening did not fail
+   * replica keeps as accepted without applying it stops it so too. The connection tells once that
+   * it stopped, with what the replica threw ({@link subscribeStall}). When none hears it, that is
+   * thrown out of the message, to the transport: out of the message of a transport over a
+   * WebSocket, it leaves the handler of the frame, and the frames the transport holds already, not
+   * read yet, are read as the next frame comes. A batch due that the replica throws at as soon as
+   * it opened from a snapshot is written to the console when none hears it: the opening did not fail
    */
   get stall(): Stall | null {
     return this.#stall;
@@ -1606,8 +1605,9 @@ export class Connection {
           // to another major version of the schema closes the replica first
           this.#due.set(next, due);
           if (error instanceof TsuzuriError && error.code === 'schema') this.#closeSchema();
+          const isHeard = this.#stallListeners.size > 0;
           const told = this.#setStall({ serial: next, error }, !rethrow);
-          if (rethrow) throw error;
+          if (rethrow && !isHeard) throw error;
           if (told !== 'same') return;
           break;
         }

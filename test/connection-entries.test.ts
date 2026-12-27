@@ -375,8 +375,8 @@ describe('a batch the replica throws at', () => {
     a.connection.sendWaiting();
     await until(() => b.connection.stall !== null);
     expect(b.connection.stall?.serial).toBe(at + 1);
-    expect(b.connection.stall?.error).toBe(b.thrown[0]);
-    expect(b.thrown).toHaveLength(1);
+    const { error } = b.connection.stall as Stall;
+    expect(error).toBeInstanceOf(TsuzuriError);
     // Two more batches come: the replica is not given any, and nothing more is thrown
     a.history.edit([layer(A, 2, 'X')]);
     a.connection.sendWaiting();
@@ -387,12 +387,12 @@ describe('a batch the replica throws at', () => {
     await server.delivered();
     await idle(10);
     expect(b.replica.receives).toBe(receives + 1);
-    expect(b.thrown).toHaveLength(1);
-    expect(b.stalls).toEqual([{ serial: at + 1, error: b.thrown[0] }]);
+    expect(b.stalls).toEqual([{ serial: at + 1, error }]);
     expect(b.replica.confirmed.serial).toBe(at);
     // Gone on while the replica waits still: it stops again, and tells what it threw
     b.connection.applyDue();
-    expect(b.thrown).toHaveLength(1);
+    // It is told to the listener, not thrown out of the message
+    expect(b.thrown).toEqual([]);
     expect(b.stalls).toHaveLength(3);
     expect(b.stalls[1]).toBeNull();
     expect(b.stalls[2]?.serial).toBe(at + 1);
@@ -405,6 +405,20 @@ describe('a batch the replica throws at', () => {
     expect(b.replica.confirmed.serial).toBe(at + 3);
     expect(b.received.map((r) => r.applied.serial)).toEqual([at + 1, at + 2, at + 3]);
     await settle(server, a, b);
+  });
+
+  it('is thrown out of the message when nothing hears the stops', async () => {
+    const server = sequencer();
+    const a = connected(server, A);
+    const replica = new WaitingReplica({ schema: DRAWING, writer: B });
+    const thrown: unknown[] = [];
+    const b = connected(server, B, { replica, transport: catching(server, thrown) });
+    await settle(server, a, b);
+    replica.holding = true;
+    a.history.edit([layer(A, 1, 'W')]);
+    a.connection.sendWaiting();
+    await until(() => b.connection.stall !== null);
+    expect(thrown).toEqual([b.connection.stall?.error]);
   });
 
   it('keeps an own acceptance the replica kept as accepted, and applies it once the connection goes on', async () => {
