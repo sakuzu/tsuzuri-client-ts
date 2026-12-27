@@ -357,7 +357,8 @@ export interface StepTags {
   release(tag: StepTag): void;
   /**
    * Whether the steps leave the history only when they are let go of (false when made): the
-   * history then lets go of no step past its limits, nor of the steps to redo on a new edit
+   * history then lets go of no step past its limits, nor of the steps to redo on a new edit, nor of
+   * a step whose redo would be skipped whole (the redo throws, and the step stays)
    */
   keepSteps: boolean;
 }
@@ -372,8 +373,9 @@ export interface StepTagEvents {
   /**
    * The history let go of steps by itself: a batch of them was forgotten
    * ({@link UndoHistory.forgetBatch}), or not made again under a new writer id, the history was
-   * emptied ({@link UndoHistory.clear}), or the steps went past its limits or were to redo when a
-   * new edit came (but with {@link StepTags.keepSteps})
+   * emptied ({@link UndoHistory.clear}), or, but with {@link StepTags.keepSteps}, the steps went
+   * past its limits or were to redo when a new edit came, or a step dropped before it was sent would
+   * be skipped whole at its redo ({@link UndoHistory.redo})
    */
   removed?(tags: readonly StepTag[]): void;
 }
@@ -699,8 +701,8 @@ export interface ExtensionHistoryResults {}
 /**
  * What an undo or a redo did: the batch made, `dropped` (the batch it takes back was not sent and
  * is dropped instead), `unchanged` (it could write nothing and sent nothing; the step moved to the
- * other side all the same, but for a step dropped before it was sent that cannot be made again,
- * which leaves the history), or null when there is no step to take back or make again
+ * other side all the same, but for a step dropped before it was sent that would be skipped whole
+ * now, which leaves the history), or null when there is no step to take back or make again
  */
 export type HistoryResult = number | 'dropped' | 'unchanged' | keyof ExtensionHistoryResults | null;
 
@@ -1035,6 +1037,14 @@ export class UndoHistory {
       to.push(step);
       return made;
     } catch (e) {
+      const skipped = e instanceof TsuzuriError && e.code === 'skipped';
+      if (step.dropped && skipped && !this.#keepSteps) {
+        // It would be skipped whole now (what it wrote was made by a batch refused since, or
+        // another writer moved a container under it): kept, it would stop each redo, and hold the
+        // steps under it
+        this.#removed([step]);
+        return 'unchanged';
+      }
       from.push(step);
       throw e;
     }
@@ -1042,11 +1052,9 @@ export class UndoHistory {
 
   /**
    * Makes again a step whose batch was dropped before it was sent, as a new batch: the step it is
-   * then, named by the same tag, goes on a side. Returns the number of the batch. A step that would
-   * be skipped whole (what it wrote was made by a batch refused since) is let go of: kept, it would
-   * stop each redo and hold the steps under it
+   * then, named by the same tag, goes on a side. Returns the number of the batch
    */
-  #again(step: Step, to: Step[]): number | 'unchanged' {
+  #again(step: Step, to: Step[]): number {
     const part = step.parts[0] as Part;
     const writer = this.replica.writer;
     const { spread } = part;
@@ -1059,14 +1067,7 @@ export class UndoHistory {
       { writer, batchNumber: number },
       { spread },
     );
-    let batch: number;
-    try {
-      batch = this.replica.write(operations, step.purpose).batchNumber;
-    } catch (e) {
-      if (!(e instanceof TsuzuriError) || e.code !== 'skipped') throw e;
-      this.#removed([step]);
-      return 'unchanged';
-    }
+    const { batchNumber: batch } = this.replica.write(operations, step.purpose);
     const again = newStep(
       writer,
       [this.#part(batch, operations, spread, intents)],
@@ -1791,8 +1792,8 @@ export class UndoHistory {
     let out: StepWriteResult;
     try {
       if (step.dropped) {
-        const result = this.#again(step, to);
-        out = { result, batches: typeof result === 'number' ? [result] : [], complete: true };
+        const batch = this.#again(step, to);
+        out = { result: batch, batches: [batch], complete: true };
       } else if (this.#dropLast(step, direction)) {
         to.push(step);
         out = { result: 'dropped', batches: [], complete: true };

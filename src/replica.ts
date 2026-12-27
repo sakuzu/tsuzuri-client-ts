@@ -106,8 +106,10 @@ export type AcceptedStamps = Readonly<Record<string, Value>>;
 /** A batch of the replica's writer that waits for its serial */
 interface Waiting {
   readonly batch: Batch;
-  /** Whether it was handed out to be sent */
+  /** Whether it was handed out to be sent, and not to be sent again since */
   sent: boolean;
+  /** Whether it was handed out once: the sequencer may have it, though it is to be sent again */
+  handedOut?: boolean;
   /** The serial the sequencer accepted it at, before the confirmed state reached it */
   accepted?: number;
   /** What the sequencer added to it, as its acceptance told */
@@ -870,6 +872,7 @@ export class Replica {
     for (const w of this.#waiting) {
       if (w.sent) continue;
       w.sent = true;
+      w.handedOut = true;
       out.push(w.batch);
     }
     return out;
@@ -893,18 +896,22 @@ export class Replica {
     );
   }
 
-  /** Whether a batch waits and was not sent */
+  /** Whether a batch waits to be sent, or to be sent again */
   isUnsent(batchNumber: number): boolean {
     return this.#waiting[this.#placeOf(batchNumber)]?.sent === false;
   }
 
   /**
-   * Takes back the last waiting batch when it was not sent (an undo before sending): it is
-   * dropped as if it had never been made. Returns whether it was
+   * Takes back the last waiting batch when it was never sent (an undo before sending): it is
+   * dropped as if it had never been made. Returns whether it was. One refused to be sent again is
+   * not dropped: the sequencer may have kept it all the same (its document lost its owner before the
+   * answer)
    */
   dropUnsent(batchNumber: number): boolean {
     const last = this.#waiting.at(-1);
-    if (!last || last.sent || last.batch.batchNumber !== batchNumber) return false;
+    if (!last || last.sent || last.handedOut || last.batch.batchNumber !== batchNumber) {
+      return false;
+    }
     const held = this.waiting;
     const whole = this.#rules !== undefined && this.#reaches(last, true);
     this.#waiting.pop();

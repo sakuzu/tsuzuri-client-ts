@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Batch, Operation, SequencedBatch } from '../src/batch.js';
 import { Connection } from '../src/connection.js';
+import { UndoHistory } from '../src/history.js';
 import { Presence } from '../src/presence.js';
 import { Replica, type WriterChange } from '../src/replica.js';
 import type { MemoryRulesState } from '../src/store.js';
@@ -690,6 +691,40 @@ describe('a writer id another instance writes under', () => {
     expect(confirmed.getRecord(rid(A, 2))?.fields.get('s.color')).toBe('blue');
     expect(confirmed.getRecord(rid(writer, 1))?.fields.get('s.color')).toBe('green');
   });
+
+  it.each([
+    ['undone', false],
+    ['undone and redone', true],
+  ])(
+    'is kept for a batch the log had though it was refused as busy, %s since',
+    async (_what, redone) => {
+      const c = await handClient(NEVER_OVER());
+      const history = new UndoHistory(c.replica);
+      c.connection.onReceived((r) => history.receive(r));
+      history.edit([figure(rid(A, 1), L1, 'W')]);
+      c.connection.sendWaiting();
+      const kept = c.replica.waiting[0] as Batch;
+      // The owner of the document was lost before it answered: the next one sends what the log holds
+      c.transport.tell({
+        type: 'refused',
+        writer: A,
+        batchNumber: 1,
+        retryable: true,
+        reason: 'busy',
+      });
+      expect(history.undo()).toBeTypeOf('number');
+      if (redone) expect(history.redo()).toBe('dropped');
+      c.log.push({ ...kept, serial: 2 });
+      c.transport.tell({ type: 'batches', batches: c.log.slice(1) });
+      expect(c.connection.status).toBe('online');
+      expect(c.replica.writer).toBe(A);
+      expect(c.replica.waiting.map((b) => b.batchNumber)).toEqual(redone ? [] : [2]);
+      const shown = c.replica.shown.getRecord(rid(A, 1));
+      expect(shown?.deleted).toBe(!redone);
+      expect(history.canRedo).toBe(!redone);
+      c.connection.close();
+    },
+  );
 
   it('is left online too, once such a batch comes', async () => {
     const c = await handClient(NEVER_OVER());

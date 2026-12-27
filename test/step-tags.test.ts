@@ -283,7 +283,13 @@ describe('the steps the history lets go of by itself', () => {
     a.replica.refuse(batchNumber, false, 'limit');
     a.history.forgetBatch(batchNumber);
     removed.length = 0;
-    expect(tags.redo(step)).toEqual({ result: 'unchanged', batches: [], complete: true });
+    // Named by its tag, or kept by the one that names it, it stays: what it wrote may come back
+    expect(() => tags.redo(step)).toThrow(TsuzuriError);
+    tags.keepSteps = true;
+    expect(() => a.history.redo()).toThrow(TsuzuriError);
+    expect([removed, tags.has(step)]).toEqual([[], true]);
+    tags.keepSteps = false;
+    expect(a.history.redo()).toBe('unchanged');
     expect(removed).toEqual([[step]]);
     expect(tags.has(step)).toBe(false);
   });
