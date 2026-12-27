@@ -299,6 +299,37 @@ describe('what a state tells of a run of numbers', () => {
     }
   });
 
+  it('puts many runs over those it holds, which keep the numbers left of them', () => {
+    const random = randomOf(11);
+    const table = new RunTable<string>();
+    const plain = new Map<string, string>();
+    for (let k = 0; k < 300; k++) {
+      const value = `v${k}`;
+      const runs: [RecordRun, string][] = [];
+      for (const writer of [A, B]) {
+        let first = 1 + Math.floor(random() * 30);
+        while (first < 200 && random() < 0.8) {
+          const count = 1 + Math.floor(random() * 12);
+          runs.push([{ writer, first, count }, value]);
+          for (let i = 0; i < count; i++) plain.set(`${writer}/${first + i}`, value);
+          first += count + Math.floor(random() * 20);
+        }
+      }
+      table.putAll(shuffled(random, runs));
+      if (random() < 0.2) {
+        const gone = `v${Math.floor(random() * (k + 1))}`;
+        for (const writer of [A, B]) table.deleteWhere(writer, (v) => v === gone);
+        for (const [key, v] of [...plain]) if (v === gone) plain.delete(key);
+      }
+      for (const writer of [A, B]) {
+        const numbers = Array.from({ length: 260 }, (_, n) => n);
+        expect(numbers.map((n) => table.at(writer, n))).toEqual(
+          numbers.map((n) => plain.get(`${writer}/${n}`)),
+        );
+      }
+    }
+  });
+
   it('tells there is none of a run that nothing was put of', () => {
     const memory = new MemoryRulesState();
     const shown = new OverlayRulesState(memory);

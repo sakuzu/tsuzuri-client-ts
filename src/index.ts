@@ -244,6 +244,7 @@ export {
   type RulesState,
   revisionOf,
   type SnapshotRows,
+  valueOfField,
 } from './store.js';
 export { readStoreBlock, writeStoreBlock } from './store-files.js';
 export {

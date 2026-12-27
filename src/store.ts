@@ -11,7 +11,9 @@
 
 import { isSameValue, type Value } from '@sakuzu/tabane';
 import type { Place } from './batch.js';
+import { bitOf, clearBit, copyBits } from './bits.js';
 import { TsuzuriError } from './errors.js';
+import { type FoldState, RecordFolder } from './fold.js';
 import { base32, parseRecordId, recordId } from './ids.js';
 import { dropKey, entriesBut, isKeyRead, LazyMap } from './lazy-map.js';
 import { compareKeys, rowKey } from './order-key.js';
@@ -28,6 +30,7 @@ import {
   shapeValue,
   walk,
 } from './shape.js';
+import { SnapshotRowsIndex } from './snapshot-rows-index.js';
 import { cloneText, cloneTexts, type TextTable, tableOfWhole } from './text.js';
 import { compareUtf8 } from './util.js';
 
@@ -294,6 +297,17 @@ export interface RulesState {
    * {@link getBlockRow}
    */
   getOriginalRows?(block: string): AttachedRows | undefined;
+  /**
+   * Folds records the state was given one by one into columns, one page of them at most: whether
+   * more are to be folded (optional). Nothing of the document changes. A state holds no clock: who
+   * applies the batches tells it when to fold (`Connection` does)
+   */
+  foldRecords?(schema: Schema): boolean;
+  /**
+   * The number of the records {@link foldRecords} is to fold (optional). A record that cannot be
+   * folded may be counted until the state tried to
+   */
+  readonly unfoldedCount?: number;
 }
 
 /**
@@ -616,27 +630,6 @@ export function putFieldValue(
   r.fields.set(field, v);
 }
 
-/** The bits set in a copy of `which` for the rows of `count` */
-function copyBits(which: Uint8Array, count: number): { bits: Uint8Array; set: number } {
-  const bits = new Uint8Array((count + 7) >> 3);
-  bits.set(which.subarray(0, bits.length));
-  if (count & 7 && bits.length > 0) bits[bits.length - 1] &= (1 << (count & 7)) - 1;
-  let set = 0;
-  for (const byte of bits) {
-    let x = byte;
-    while (x) {
-      x &= x - 1;
-      set++;
-    }
-  }
-  return { bits, set };
-}
-
-/** Whether bit `i` is set */
-function bitOf(bits: Uint8Array, i: number): boolean {
-  return ((bits[i >> 3] as number) & (1 << (i & 7))) !== 0;
-}
-
 /** The rows an attach put whole, with a bit set for each that is a record still */
 interface AttachedRowsEntry {
   readonly rows: AttachedRows;
@@ -717,7 +710,7 @@ class AttachedRowsIndex {
     const at = this.#find(id);
     if (!at) return false;
     const { rows, i, entry } = at;
-    entry.bits[i >> 3] = (entry.bits[i >> 3] as number) & ~(1 << (i & 7));
+    clearBit(entry.bits, i);
     if (--entry.set === 0) this.#delete(rows.block.name);
     return true;
   }
@@ -746,151 +739,6 @@ class AttachedRowsIndex {
     this.#entries.clear();
     this.#runs.clear();
     this.#parents.clear();
-  }
-}
-
-/** A run of the ids of rows of a snapshot: the rows from `at` of `group` */
-interface SnapshotRun {
-  readonly first: number;
-  readonly group: SnapshotRowGroup;
-  readonly at: number;
-}
-
-/** Rows of a snapshot put whole, and those a record of the id of took the place of */
-interface SnapshotRowGroup {
-  readonly rows: SnapshotRows;
-  /** A bit set for each row that is a record still */
-  readonly bits: Uint8Array;
-  set: number;
-}
-
-/** Rows of a snapshot that follow each other under one parent: the rows from `at` of `group` */
-interface SnapshotParentRun {
-  readonly group: SnapshotRowGroup;
-  readonly at: number;
-  readonly count: number;
-  /** The run of the ids of the group the first of the rows is in, and the first row of that run */
-  readonly run: number;
-  readonly runAt: number;
-}
-
-/** The rows of a snapshot put whole that are records still */
-class SnapshotRowsIndex {
-  readonly #groups: SnapshotRowGroup[] = [];
-  /** The runs of the rows under each parent, so that its children are read without the others */
-  readonly #parents = new Map<string | null, SnapshotParentRun[]>();
-  /** The runs of the ids of the rows */
-  readonly #runs = new RunTable<SnapshotRun>();
-  /** The rows of opaque ids, a run of the number 0 each (the protocol, Appendix A) */
-  readonly #texts = new Map<string, { readonly group: SnapshotRowGroup; readonly at: number }>();
-  #size = 0;
-
-  get size(): number {
-    return this.#size;
-  }
-
-  put(rows: SnapshotRows): void {
-    const bits = new Uint8Array((rows.count + 7) >> 3).fill(0xff);
-    if (rows.count & 7 && bits.length > 0) bits[bits.length - 1] = (1 << (rows.count & 7)) - 1;
-    const group: SnapshotRowGroup = { rows, bits, set: rows.count };
-    this.#groups.push(group);
-    this.#size += rows.count;
-    let at = 0;
-    for (const r of rows.runs) {
-      if (r.first === 0) {
-        this.#texts.set(r.writer, { group, at });
-        at += r.count;
-        continue;
-      }
-      this.#runs.putLater(r, { first: r.first, group, at });
-      at += r.count;
-    }
-    this.#putParents(group);
-  }
-
-  #putParents(group: SnapshotRowGroup): void {
-    const { runs, parents } = group.rows;
-    let at = 0;
-    let run = 0;
-    let runAt = 0;
-    for (const { parent, count } of parents) {
-      for (let r = runs[run]; r && runAt + r.count <= at; r = runs[run]) {
-        runAt += r.count;
-        run++;
-      }
-      const entry = { group, at, count, run, runAt };
-      const list = this.#parents.get(parent);
-      if (list) list.push(entry);
-      else this.#parents.set(parent, [entry]);
-      at += count;
-    }
-  }
-
-  /** Whether a row of the ids of a run of numbers of a writer was put (it may be taken out since) */
-  overlaps(writer: string, first: number, count: number): boolean {
-    return this.#size > 0 && this.#runs.over(writer, first, count) !== undefined;
-  }
-
-  /** The rows and the row of an id that is a record still */
-  #find(id: string): { group: SnapshotRowGroup; i: number } | undefined {
-    if (this.#size === 0) return undefined;
-    const p = parseRecordId(id);
-    if (!p) {
-      const text = this.#texts.get(id);
-      return text && bitOf(text.group.bits, text.at)
-        ? { group: text.group, i: text.at }
-        : undefined;
-    }
-    const run = this.#runs.at(p.writer, p.number);
-    if (!run) return undefined;
-    const i = run.at + p.number - run.first;
-    return bitOf(run.group.bits, i) ? { group: run.group, i } : undefined;
-  }
-
-  record(id: string): DocumentRecord | undefined {
-    const at = this.#find(id);
-    return at?.group.rows.getRecord(at.i);
-  }
-
-  head(id: string): RecordHead | undefined {
-    const at = this.#find(id);
-    return at?.group.rows.getHead(at.i);
-  }
-
-  /** Takes a row out (a record of its id is put, or it is taken away) */
-  take(id: string): void {
-    const at = this.#find(id);
-    if (!at) return;
-    const { group, i } = at;
-    group.bits[i >> 3] = (group.bits[i >> 3] as number) & ~(1 << (i & 7));
-    group.set--;
-    this.#size--;
-  }
-
-  /** The ids of the rows that are records still, those under a parent when it is given */
-  *ids(parent?: string | null): Iterable<string> {
-    if (parent !== undefined) {
-      for (const p of this.#parents.get(parent) ?? []) yield* this.#idsOf(p);
-      return;
-    }
-    for (const group of this.#groups) {
-      yield* this.#idsOf({ group, at: 0, count: group.rows.count, run: 0, runAt: 0 });
-    }
-  }
-
-  /** The ids of the rows of a run that are records still, read from the runs of their ids */
-  *#idsOf({ group, at, count, run, runAt }: SnapshotParentRun): Iterable<string> {
-    if (group.set === 0) return;
-    const end = at + count;
-    let from = runAt;
-    for (let j = run; from < end; j++) {
-      const r = group.rows.runs[j] as RecordRun;
-      for (let i = Math.max(at, from); i < Math.min(end, from + r.count); i++) {
-        if (!bitOf(group.bits, i)) continue;
-        yield r.first === 0 ? r.writer : recordId(r.writer, r.first + i - from);
-      }
-      from += r.count;
-    }
   }
 }
 
@@ -1223,8 +1071,10 @@ export class MemoryRulesState implements RulesState {
   /** The attaches by the runs of the ids of their rows */
   readonly #blockRuns = new RunTable<BlockState>();
   readonly #rows = new AttachedRowsIndex();
-  /** The rows of a snapshot put whole */
+  /** The rows of a snapshot put whole, and those of the records folded */
   readonly #snapshotRows = new SnapshotRowsIndex();
+  /** The records to be folded */
+  readonly #folder = new RecordFolder();
   /** The rows each attach it holds was put with, when it was put with them */
   readonly #sources = new SourceRows();
   /** The rows of each block that are not as the block made them ({@link listChangedRows}) */
@@ -1280,6 +1130,7 @@ export class MemoryRulesState implements RulesState {
     } else {
       this.#records.delete(id);
     }
+    this.#folder.note(id, record);
   }
 
   putAttachedRows(rows: AttachedRows, which: Uint8Array): void {
@@ -1294,12 +1145,58 @@ export class MemoryRulesState implements RulesState {
       if (!old) continue;
       this.#children.remove(id, old.place);
       this.#records.delete(id);
+      this.#folder.note(id, undefined);
     }
     this.#rows.put(rows, which);
   }
 
   putSnapshotRows(rows: SnapshotRows): void {
     this.#snapshotRows.put(rows);
+  }
+
+  foldRecords(schema: Schema): boolean {
+    const state = this.#foldState;
+    for (const page of this.#folder.fold(schema, state)) {
+      for (const id of page.ids) {
+        const old = this.#records.get(id);
+        if (old) {
+          this.#children.remove(id, old.place);
+          this.#records.delete(id);
+        } else {
+          this.#snapshotRows.take(id);
+        }
+      }
+      this.#snapshotRows.putFolded(page.rows, page.small);
+    }
+    this.#snapshotRows.sweep();
+    return this.#folder.hasMore(state);
+  }
+
+  /** What the folding reads of the state */
+  get #foldState(): FoldState {
+    const rows = this.#snapshotRows;
+    return {
+      getRecord: (id) => this.#records.get(id) ?? rows.record(id),
+      attachOf: (id) => this.#blockRuns.of(id),
+      isRow: (id) => rows.has(id),
+      get hasSparse() {
+        return rows.hasSparse;
+      },
+      leaveSparse: (count) => rows.leaveSparse(count),
+      leaveSmall: (kind) => rows.leaveSmall(kind),
+    };
+  }
+
+  get unfoldedCount(): number {
+    return this.#folder.size;
+  }
+
+  /**
+   * The number of the rows the state holds in columns, of a snapshot and of the records folded,
+   * those a record took the place of included until their page is let go
+   */
+  get columnRowCount(): number {
+    return this.#snapshotRows.rowCount;
   }
 
   *listChildIds(parent: string | null): Iterable<string> {

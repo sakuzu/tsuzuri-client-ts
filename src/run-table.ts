@@ -40,6 +40,40 @@ function lastAt<T>(list: readonly RunEntry<T>[], number: number): number {
   return lo - 1;
 }
 
+/** What is left of some runs without the numbers of others, both in their order */
+function restOf<T>(runs: readonly RunEntry<T>[], without: readonly RunEntry<T>[]): RunEntry<T>[] {
+  const out: RunEntry<T>[] = [];
+  let j = 0;
+  for (const run of runs) {
+    const end = run.first + run.count;
+    let start = run.first;
+    for (let x = without[j]; x && x.first + x.count <= start; x = without[j]) j++;
+    for (let k = j; start < end; k++) {
+      const x = without[k];
+      if (!x || x.first >= end) break;
+      if (x.first > start) out.push({ first: start, count: x.first - start, value: run.value });
+      start = x.first + x.count;
+    }
+    if (start < end) out.push({ first: start, count: end - start, value: run.value });
+  }
+  return out;
+}
+
+/** Two lists of runs in their order as one */
+function merged<T>(a: readonly RunEntry<T>[], b: readonly RunEntry<T>[]): RunEntry<T>[] {
+  const out: RunEntry<T>[] = [];
+  let i = 0;
+  for (const run of b) {
+    for (let x = a[i]; x && x.first < run.first; x = a[i]) {
+      out.push(x);
+      i++;
+    }
+    out.push(run);
+  }
+  while (i < a.length) out.push(a[i++] as RunEntry<T>);
+  return out;
+}
+
 /**
  * A value for each of some runs of numbers of writers. The runs of one writer do not overlap: the
  * attaches of a document never do (the protocol, section 8.5, `exists`)
@@ -95,6 +129,46 @@ export class RunTable<T> {
     const last = list.entries[list.entries.length - 1];
     if (last && last.first >= run.first) list.sorted = false;
     list.entries.push(entry);
+  }
+
+  /**
+   * Puts the values of many runs, none overlapping another, in place of what the table holds of
+   * their numbers: of a run they overlap in part, the rest keeps its value. The runs of each writer
+   * are put at once, however many there are
+   */
+  putAll(runs: Iterable<readonly [RecordRun, T]>): void {
+    const byWriter = new Map<string, RunEntry<T>[]>();
+    for (const [{ writer, first, count }, value] of runs) {
+      const entry = { first, count, value };
+      const of = byWriter.get(writer);
+      if (of) of.push(entry);
+      else byWriter.set(writer, [entry]);
+    }
+    for (const [writer, added] of byWriter) {
+      added.sort((a, b) => a.first - b.first);
+      const list = this.#of(writer);
+      if (!list) {
+        this.#runs.set(writer, { entries: added, sorted: true });
+        continue;
+      }
+      // Only the runs between the first and the last of those added are written again
+      const lowest = (added[0] as RunEntry<T>).first;
+      const highest = added[added.length - 1] as RunEntry<T>;
+      const from = Math.max(0, lastAt(list, lowest));
+      const to = lastAt(list, highest.first + highest.count - 1) + 1;
+      const between = merged(restOf(list.slice(from, to), added), added);
+      const entries = [...list.slice(0, from), ...between, ...list.slice(to)];
+      this.#runs.set(writer, { entries, sorted: true });
+    }
+  }
+
+  /** Takes away the runs of a writer whose values are among some */
+  deleteWhere(writer: string, isGone: (value: T) => boolean): void {
+    const list = this.#of(writer);
+    if (!list) return;
+    const entries = list.filter((run) => !isGone(run.value));
+    if (entries.length === 0) this.#runs.delete(writer);
+    else this.#runs.set(writer, { entries, sorted: true });
   }
 
   /** Takes away the run of a writer that starts at a number */

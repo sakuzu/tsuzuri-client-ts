@@ -198,6 +198,7 @@ const MAIN = [
   'ShapeRevisions',
   'ShapeSummary',
   'shapeValue',
+  'valueOfField',
   'SharedRows',
   'ShownPresence',
   'ShownRulesState',
