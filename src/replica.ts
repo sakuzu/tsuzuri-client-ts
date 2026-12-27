@@ -478,7 +478,8 @@ export interface MembersOfWrite {
 
 /**
  * What the writer of a replica sees at a moment ({@link Replica.viewNow}): a batch that ends what
- * began before (a drag) is written from what its writer saw when it began
+ * began before (a drag) is written from what its writer saw when it began. Only
+ * {@link Replica.viewNow} makes one: a replica refuses any other object
  */
 export interface WriterView {
   /** The serial the writer saw: the confirmed serial of the replica then */
@@ -645,6 +646,11 @@ export class Replica {
     return batches.map((b) => rules.add(b));
   }
 
+  /** Applies the waiting batches again when the session of the rules does not hold them applied */
+  #holdWaiting(rules: ReplicaRules): void {
+    if (!rules.holds(this.#shown, this.waiting)) this.#showAll(this.waiting);
+  }
+
   /**
    * Follows a change of the batches that wait in the session of the rules of an extension (which
    * held `held` before it), or shows them again whole when the session cannot
@@ -806,7 +812,9 @@ export class Replica {
    */
   viewNow(options: { readonly isLate?: (id: string) => boolean } = {}): WriterView {
     const view: WriterView = Object.freeze({ seen: this.#confirmed.serial });
-    this.#views.set(view, { extension: this.#rules?.view?.(options.isLate) });
+    const rules = this.#rules;
+    if (rules?.view) this.#holdWaiting(rules);
+    this.#views.set(view, { extension: rules?.view?.(options.isLate) });
     return view;
   }
 
@@ -819,6 +827,7 @@ export class Replica {
   ): Readonly<Record<string, Value>> {
     const rules = this.#rules;
     if (!rules?.members) return {};
+    this.#holdWaiting(rules);
     let view: unknown;
     if (from.view) view = this.#views.get(from.view)?.extension;
     else if (from.seen === undefined) view = rules.view?.();
@@ -916,12 +925,15 @@ export class Replica {
    *
    * @param options.view - What the batches are written from: the one each is then given to
    *   {@link write} with, as an extension may add members to them by it
+   * @throws TsuzuriError (`invalidInput`) for a view another replica gave, and a view with a seen
+   *   serial
    */
   split(
     operations: readonly Operation[],
     purpose = 'edit',
     options: { readonly view?: WriterView; readonly seen?: number } = {},
   ): (readonly Operation[])[] {
+    this.#seenOf(options);
     const previousWriters = this.#namedPreviousWriters();
     const members = this.#membersFor(operations, options, previousWriters, true);
     const parts = splitByBytes(
@@ -966,7 +978,7 @@ export class Replica {
     if (rules) {
       // The batch is applied after the waiting ones, which the session of the rules holds
       // applied: they are not applied again
-      if (!rules.holds(this.#shown, this.waiting)) this.#showAll(this.waiting);
+      this.#holdWaiting(rules);
       applied = rules.add(batch);
       if (applied.skipped) this.#showAll(this.waiting);
     } else {

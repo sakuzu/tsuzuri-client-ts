@@ -383,6 +383,7 @@ describe('a replica with rules that apply batches as the protocol does', () => {
     expect(() => replica.write(ops, 'edit', { view: other.viewNow() })).toThrow(refused);
     expect(() => replica.write(ops, 'edit', { view: { seen: 0 } })).toThrow(refused);
     expect(() => replica.write(ops, 'edit', { view: replica.viewNow(), seen: 0 })).toThrow(refused);
+    expect(() => replica.split(ops, 'edit', { view: other.viewNow() })).toThrow(refused);
     expect(replica.waiting).toEqual([]);
     expect(replica.write(ops, 'edit', { view: replica.viewNow() }).seen).toBe(0);
   });
