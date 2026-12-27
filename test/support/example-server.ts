@@ -39,7 +39,8 @@ export interface ExampleServer {
   readonly close: () => Promise<void>;
 }
 
-export async function startExampleServer(): Promise<ExampleServer> {
+/** @param endDelay - How long after a WebSocket ended the sequencer learns of it (ms) */
+export async function startExampleServer(endDelay = 0): Promise<ExampleServer> {
   const directory = mkdtempSync(join(tmpdir(), 'tsuzuri-check-'));
   const start = () =>
     new Sequencer({
@@ -57,7 +58,10 @@ export async function startExampleServer(): Promise<ExampleServer> {
     });
     socket.on('message', (bytes: Buffer) => void connection.receive(new Uint8Array(bytes)));
     socket.on('error', () => {});
-    socket.on('close', () => connection.end());
+    socket.on('close', () => {
+      if (endDelay > 0) setTimeout(() => connection.end(), endDelay);
+      else connection.end();
+    });
   });
   await once(server, 'listening');
   return {

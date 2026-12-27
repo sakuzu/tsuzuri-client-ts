@@ -7,7 +7,7 @@ import type { Value } from '@sakuzu/tabane';
 import type { Batch, Operation } from '../batch.js';
 import { generateClientWriterId } from '../ids.js';
 import type { Message } from '../wire.js';
-import { CheckFailure, type CheckRun, NotChecked } from './check-run.js';
+import { type BatchOptions, CheckFailure, type CheckRun, NotChecked } from './check-run.js';
 import { digestOf, isObject, isSerial, type RawConnection } from './raw-connection.js';
 import { wordsOf } from './report-values.js';
 import type { Check } from './run.js';
@@ -58,6 +58,9 @@ async function answeredAsBefore(
   }
   const last = (await t.write(next)).serial;
   await t.sees(other, last);
+  if (other.start >= serial) {
+    throw new NotChecked('inconclusive', 'the sequencer sent a snapshot in place of the batch');
+  }
   const digest = digestOf(batch);
   const times = other.batches.filter((b) => b.digest === digest).length;
   if (times !== 1) throw new CheckFailure('the batch handed on once', `${times} times`);
@@ -149,10 +152,12 @@ export const BATCH_CHECKS: readonly Check[] = [
       const batch = t.batch(before);
       t.send(before, batch);
       const digest = digestOf(batch);
-      const { serial } = await t.until(
-        () => other.batches.find((b) => b.digest === digest),
-        'the batch, handed on',
-      );
+      const { serial } = await t.until(() => {
+        if (other.start > t.base) {
+          throw new NotChecked('inconclusive', 'the sequencer sent a snapshot, of the batch maybe');
+        }
+        return other.batches.find((b) => b.digest === digest);
+      }, 'the batch, handed on');
       before.end();
       const m = await t.untilFree(async () => {
         const c = await t.connect('writer', { writer });
@@ -247,13 +252,15 @@ export const BATCH_CHECKS: readonly Check[] = [
     run: async (t) => {
       const c = await t.connect();
       const other = await t.connect();
-      const wrong: readonly (readonly [Batch, string | undefined])[] = [
+      const wrong: readonly (readonly [BatchOptions, string | undefined])[] = [
         // The number 0 may be refused as one that is not above the highest, too
-        [t.batch(c, { batchNumber: 0 }), undefined],
-        [t.batch(c, { seen: -1 }), 'invalid'],
-        [t.batch(c, { previousWriters: [c.writer] }), 'invalid'],
+        [{ batchNumber: 0 }, undefined],
+        [{ seen: -1 }, 'invalid'],
+        [{ previousWriters: [c.writer] }, 'invalid'],
       ];
-      for (const [batch, reason] of wrong) {
+      for (const [options, reason] of wrong) {
+        // Made only now, its number is above those taken: that is not wrong too
+        const batch = t.batch(c, options);
         // The rules of a sequencer may skip a batch whose form is wrong
         await t.refused(c, batch, reason, ['rules']);
         await t.goesOn([batch], c, other);
@@ -301,7 +308,11 @@ export const BATCH_CHECKS: readonly Check[] = [
         const from = c.received.length;
         c.send({ type: 'catchUp', serial: t.base });
         await t.until(
-          () => c.received.slice(from).find((x) => x.type === 'batches'),
+          // A reset to a later snapshot answers it, too
+          () =>
+            c.received
+              .slice(from)
+              .find((x) => x.type === 'batches' || (x.type === 'reset' && c.handled.has(x))),
           `the batches up to ${serial}, on the connection that goes on`,
         );
         return;

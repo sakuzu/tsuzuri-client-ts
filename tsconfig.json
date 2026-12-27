@@ -23,5 +23,5 @@
       "@sakuzu/tsuzuri-client/sequencer-check": ["./src/sequencer-check.ts"]
     }
   },
-  "include": ["src", "test", "examples/server/batch-log.js", "examples/server/sequencer.js"]
+  "include": ["src", "test", "examples/server/batch-log.js", "examples/server/sequencer.js", "examples/server/check.config.mjs", "bin"]
 }

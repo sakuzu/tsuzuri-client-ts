@@ -55,7 +55,9 @@ export const CATCH_UP_CHECKS: readonly Check[] = [
       c.batches.length = 0;
       c.send({ type: 'catchUp', serial });
       await t.sees(c, last);
-      t.inOrder(c, last);
+      // A batch of the server itself may have been on its way when the answer was asked for
+      const answer = c.batches.filter((b) => !(b.serial > last));
+      t.inOrder(c, last, answer);
     },
   },
   {

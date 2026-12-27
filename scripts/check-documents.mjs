@@ -33,7 +33,7 @@ const SAID = /^(\s*)console\.log\((.*)\); \/\/ (-?[\d.]+|'[^']*'|true|false|unde
 
 const EXAMPLE = join(ROOT, 'examples/server');
 const example = readdirSync(EXAMPLE)
-  .filter((file) => file.endsWith('.js'))
+  .filter((file) => /\.m?js$/.test(file))
   .map((file) => readFileSync(join(EXAMPLE, file), 'utf8'));
 for (const path of ['docs/server.md', 'docs/server.ja.md']) {
   const text = readFileSync(join(ROOT, path), 'utf8');

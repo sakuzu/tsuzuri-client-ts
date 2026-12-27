@@ -226,14 +226,55 @@ Node 22 の WebSocket では、約 128 MiB が限度です。例は、200 件か
 
 ## 試験する
 
-プロトコルのベクトルが確かめるのは規則で、メッセージのやり取りは入っていません。例の試験
-[`test/example-server.test.ts`](../test/example-server.test.ts) を、自分の試験の出発点にしてください。
-少なくとも、次の事を確かめます。
+プロトコルのベクトルが確かめるのは規則で、メッセージのやり取りは入っていません。やり取りは、コマンド
+`tsuzuri-check-sequencer` で確かめます。動いているサーバーに WebSocket でつなぎ、正しいメッセージと
+誤ったメッセージを送って、返る物をプロトコルと比べます。サーバーの言語は問いません。
+
+設定は、JavaScript のファイルの default に書きます。例のサーバー用は
+[`examples/server/check.config.mjs`](../examples/server/check.config.mjs) で、次のとおりです。
+
+```js
+/** @type {import('@sakuzu/tsuzuri-client/sequencer-check').CheckSequencerOptions} */
+export default {
+  schema: { name: 'example.board', version: '1.0' },
+  createDocument: () => randomUUID(),
+  // The server has no user who may only read: what needs one is not checked
+  getAccess: (_document, user) => {
+    const credential = tokens[user];
+    return credential ? { url: 'ws://127.0.0.1:8787', credential } : null;
+  },
+  createOperations: (id) => [
+    { type: 'create', id, kind: 'note', place: { parent: null, key: 'V' }, fields: {} },
+  ],
+};
+```
+
+サーバーを起動してから、コマンドを実行します。
+
+```sh
+npx -p @sakuzu/tsuzuri-client tsuzuri-check-sequencer check.config.mjs
+```
+
+コマンドは、`createDocument` が渡す文書に書き込みます。確かめのために作った文書だけを渡し、利用者の文書には
+使わないでください。
+
+- `getAccess` は、4 人の利用者のつなぎ方を渡します。`writer` と `otherWriter` は書ける 2 人の別の人、
+  `reader` は読むだけの人、`badCredential` は断られる資格情報です。用意できない人には null を返します
+- `createOperations` は、渡された id のレコードを作る操作を返します。自分のスキーマに合う物を書きます
+- `restart` は、サーバーを強制終了して起動し直します。これがあると、受け取ったと答えたバッチが残っている事も
+  確かめます
+
+項目ごとに、`passed`、`failed` (期待した事と実際のやり取りが付きます)、`notChecked` (理由が付きます) の
+どれかが出ます。終了コードは、落ちた項目があれば 1、落ちた項目は無くてもサーバーの都合で確かめられない項目が
+あれば 2、始められなければ 3 です。`--only <id>` で項目を選び、`--json` で報告を JSON にします。JavaScript の
+試験からは、`@sakuzu/tsuzuri-client/sequencer-check` の `checkSequencer` を同じ設定で呼び、報告を読みます。
+
+コマンドは全部を確かめるわけではありません。スナップショットやブロックなど、確かめていない事は報告の最後に
+出ます。サーバーの中も見えません。次の事は、自分の試験で確かめてください。例の試験
+[`test/example-server.test.ts`](../test/example-server.test.ts) を出発点にできます。
 
 - 同時に書いた 2 つのクライアントが、同じ文書になる。それぞれの
   `summaryDigest(summarize(replica.confirmed))` を比べます
-- バッチを送った直後に接続が切れても、ログに入るのは 1 度だけである
-- 受け取ったと答えたバッチが、プロセスを強制終了した後も残っている。保存できなかったバッチは、誰にも伝わらない
+- 保存できなかったバッチは、誰にも伝わらない
 - 読めても書けないバッチを断り、その後も文書を開ける
 - 何十 MB もあるログが、新しいクライアントに届く
-- ほかの利用者の書き手として書けない

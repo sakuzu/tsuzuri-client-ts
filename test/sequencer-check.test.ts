@@ -6,20 +6,31 @@
  * changed fails the check of that thing, for every check
  */
 
+import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { createServer } from 'node:net';
 import type { Value } from '@sakuzu/tabane';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { generateClientWriterId, isServerWriter } from '../src/ids.js';
+import { MessageSequencer } from '../src/message-sequencer.js';
+import type { Schema } from '../src/schema.js';
 import {
   type CheckResult,
   type CheckSequencerOptions,
   checkSequencer,
 } from '../src/sequencer-check.js';
+import { MemorySequencer } from '../src/testing.js';
 import type { MessageSocket } from '../src/transport.js';
 import type { Message } from '../src/wire.js';
 import { type Alteration, alterSockets, END, withMembers } from './support/altered-sequencer.js';
 import { type ExampleServer, optionsOf, startExampleServer } from './support/example-server.js';
+
+// The server waits for the disk at every batch, and no test here crashes a machine: without this, the
+// tests that run at the same time wait for the disk, too
+vi.mock('node:fs', async (original) => ({
+  ...(await original<typeof import('node:fs')>()),
+  fsyncSync: () => {},
+}));
 
 let server: ExampleServer;
 beforeAll(async () => {
@@ -178,6 +189,33 @@ const newWriterForOther = (): Fault => {
     expected: /^closing \(writerInUse, retryable: true\)/,
     actual: /^welcome$/,
   };
+};
+
+const PRESENCE = [
+  'presence.passed',
+  'presence.members',
+  'presence.joined',
+  'presence.follows',
+  'presence.left',
+  'presence.readOnlyDrags',
+  'presence.limit',
+];
+
+/** One thing changed of the presences that come to a replica */
+const presences = (
+  change: (m: Message) => Message | null,
+  expected: RegExp,
+  actual: RegExp,
+): Fault => ({
+  alter: () => ({ toReplica: (m) => (m.type === 'presence' ? change(m) : m) }),
+  expected,
+  actual,
+});
+
+/** The members of the drags that are null are left out */
+const withoutNulls = (m: Message) => {
+  const drags = Object.entries(m.drags as Readonly<Record<string, Value>>);
+  return withMembers(m, { drags: Object.fromEntries(drags.filter(([, v]) => v !== null)) });
 };
 
 const FAULTS: Readonly<Record<string, Fault>> = {
@@ -346,6 +384,18 @@ const FAULTS: Readonly<Record<string, Fault>> = {
     expected: /a reset/,
     actual: /^batches$/,
   },
+  'presence.passed': presences((m) => withMembers(m, { user: undefined }), /`user`/, /no such/),
+  'presence.members': presences(withoutNulls, /b taken away/, /a, b, c shown/),
+  'presence.joined': presences((m) => (m.whole ? null : m), /`whole`/, /nothing/),
+  'presence.follows': presences(
+    (m) => withMembers(m, { serial: undefined }),
+    /the serial 1/,
+    /no serial/,
+  ),
+  'presence.left': presences((m) => (m.whole ? null : m), /`whole` with no member/, /nothing/),
+  // The sequencer in memory passes them on: the relay that makes it right is left out
+  'presence.readOnlyDrags': { alter: () => ({}), expected: /no drags/, actual: /its drags came/ },
+  'presence.limit': presences(withoutNulls, /taken away/, /still shown/),
 };
 
 describe('the example of a server', () => {
@@ -353,10 +403,78 @@ describe('the example of a server', () => {
     const start = Date.now();
     const report = await checkSequencer(optionsOf(server));
     expect(failuresOf(report.results)).toEqual([]);
-    expect(idsOf(report.results, 'notChecked')).toEqual([]);
+    const notChecked = report.results.filter((r) => r.status === 'notChecked');
+    expect(notChecked.map((r) => r.id)).toEqual(PRESENCE);
+    expect(notChecked.every((r) => r.cause === 'notApplicable')).toBe(true);
     expect(report.protocol).toBe('1.0.0');
     expect(report.capabilities).toEqual(['textMerge']);
     expect(Date.now() - start).toBeLessThan(30_000);
+  });
+});
+
+/** The options of a check of a sequencer in memory, which has presence */
+function withPresence(alter: () => Alteration = () => ({})): CheckSequencerOptions {
+  const schema: Schema = {
+    ...SCHEMA,
+    kinds: { note: { parents: ['$root'], fields: {} } },
+  };
+  let sequencer: MessageSequencer;
+  const open = (url: string) => {
+    // It has one permission for all: that of the connection that opens next
+    sequencer.readOnly = url === 'reader';
+    return sequencer.socketOf(url)(url, []);
+  };
+  return {
+    ...optionsOf(server),
+    createDocument: () => {
+      sequencer = new MessageSequencer(new MemorySequencer({ schema }));
+      sequencer.presenceBytes = 1000;
+      return randomUUID();
+    },
+    getAccess: (_, user) => (user === 'badCredential' ? null : { url: user, credential: user }),
+    createSocket: alterSockets(open, alter),
+    timeoutMs: 1000,
+  };
+}
+
+/** The drags of a reader are left out, as the sequencer in memory does not */
+const dropsDragsOfReaders = (): Alteration => {
+  let readOnly = false;
+  return {
+    toSequencer: (m) => (readOnly && m.type === 'presence' ? withMembers(m, { drags: {} }) : m),
+    toReplica: (m) => {
+      if (m.type === 'welcome') readOnly = m.readOnly === true;
+      return m;
+    },
+  };
+};
+
+describe('a sequencer with presence', () => {
+  it('passes the checks of presence', async () => {
+    const { results } = await checkSequencer({
+      ...withPresence(dropsDragsOfReaders),
+      only: PRESENCE,
+    });
+    expect(failuresOf(results)).toEqual([]);
+    expect(idsOf(results, 'passed')).toEqual(['hello.welcome', ...PRESENCE]);
+  });
+
+  it('may hide the state of a reader', async () => {
+    const hides = (): Alteration => {
+      const { toSequencer, toReplica } = dropsDragsOfReaders();
+      return {
+        toSequencer,
+        toReplica: (m) => (m.type === 'presence' ? null : (toReplica?.(m) ?? m)),
+      };
+    };
+    const { results } = await checkSequencer({
+      ...withPresence(hides),
+      only: ['presence.readOnlyDrags'],
+    });
+    expect(results.find((r) => r.id === 'presence.readOnlyDrags')).toMatchObject({
+      status: 'notChecked',
+      cause: 'inconclusive',
+    });
   });
 });
 
@@ -369,10 +487,11 @@ describe('a sequencer with one fault', () => {
   for (const [id, fault] of Object.entries(FAULTS)) {
     it(`fails ${id}`, async () => {
       const { results } = await checkSequencer({
-        ...optionsOf(server),
+        ...(PRESENCE.includes(id)
+          ? withPresence(fault.alter)
+          : { ...optionsOf(server), createSocket: alterSockets(webSocket, fault.alter) }),
         only: [id],
         timeoutMs: 1000,
-        createSocket: alterSockets(webSocket, fault.alter),
       });
       const result = results.find((r) => r.id === id);
       expect(result).toMatchObject({
@@ -441,6 +560,44 @@ describe('what a check tells', () => {
       cause: 'notConfigured',
     });
     expect(results.find((r) => r.id === 'hello.schema')).toMatchObject({ cause: 'notSelected' });
+  });
+});
+
+describe('a sequencer that keeps no user of a writer', () => {
+  it('fails, though it closes a hello while the other user is connected', async () => {
+    /** How long after a connection ended the sequencer learns of it (ms) */
+    const delay = 100;
+    const ends = new Map<Value, number>();
+    const alter = (): Alteration => {
+      let writer: Value = null;
+      const isGone = (w: Value) => Date.now() - (ends.get(w) ?? Number.POSITIVE_INFINITY) > delay;
+      return {
+        toSequencer: (m) => {
+          if (m.type !== 'hello') return m;
+          const [adopted] = (m.adopt ?? []) as readonly Value[];
+          // Closed as the hello of a writer in use
+          if (adopted && !isGone(adopted)) {
+            return withMembers(m, { writer: adopted, adopt: undefined });
+          }
+          if (isGone(m.writer)) return withMembers(m, { writer: generateClientWriterId() });
+          writer = m.writer;
+          return m;
+        },
+        passEnd: () => {
+          if (writer !== null && !ends.has(writer)) ends.set(writer, Date.now());
+          return true;
+        },
+      };
+    };
+    const { results } = await checkSequencer({
+      ...optionsOf(server),
+      only: ['writer.otherUserOwned'],
+      createSocket: alterSockets(webSocket, alter),
+    });
+    expect(results.find((r) => r.id === 'writer.otherUserOwned')).toMatchObject({
+      status: 'failed',
+      actual: 'welcome',
+    });
   });
 });
 
@@ -548,6 +705,122 @@ describe('what comes in place of an answer', () => {
       });
     });
   }
+});
+
+describe('a sequencer that is right in another way', () => {
+  const resultOf = async (id: string, alter: () => Alteration) => {
+    const { results } = await checkSequencer({
+      ...optionsOf(server),
+      only: [id],
+      timeoutMs: 1000,
+      createSocket: alterSockets(webSocket, alter),
+    });
+    return results.find((r) => r.id === id);
+  };
+  const passed = { status: 'passed' };
+  const inconclusive = { status: 'notChecked', cause: 'inconclusive' };
+
+  it('may look at the number of a batch before its form', async () => {
+    const alter = (): Alteration => {
+      let highest = 0;
+      return {
+        toReplica: (m) => {
+          const number = m.batchNumber as number;
+          if (m.type === 'accepted') highest = Math.max(highest, number);
+          return m.type === 'refused' && number <= highest
+            ? withMembers(m, { reason: 'unverifiable' })
+            : m;
+        },
+      };
+    };
+    expect(await resultOf('batch.form', alter)).toMatchObject(passed);
+  });
+
+  it('may refuse a batch over a limit not for good', async () => {
+    const alter = (): Alteration => ({
+      toReplica: (m) => (m.type === 'refused' ? withMembers(m, { retryable: true }) : m),
+    });
+    expect(await resultOf('batch.limit', alter)).toMatchObject(passed);
+  });
+
+  it('may no longer hold a batch to compare', async () => {
+    const alter = (): Alteration => {
+      const sent = new Set<Value>();
+      let again = false;
+      return {
+        toSequencer: (m) => {
+          if (m.type === 'batch') {
+            again = sent.has(m.batchNumber);
+            sent.add(m.batchNumber);
+          }
+          return m;
+        },
+        toReplica: (m) => {
+          const { writer, batchNumber } = m;
+          if (!again || (m.type !== 'accepted' && m.type !== 'refused')) return m;
+          const reason = 'unverifiable';
+          return { type: 'refused', writer, batchNumber, retryable: false, reason };
+        },
+      };
+    };
+    expect(await resultOf('batch.sentAgain', alter)).toMatchObject(inconclusive);
+    expect(await resultOf('batch.collision', alter)).toMatchObject(inconclusive);
+  });
+
+  it('may refuse what is too large for another reason', async () => {
+    const alter = (): Alteration => ({
+      toReplica: (m) => (m.type === 'refused' ? withMembers(m, { reason: 'rules' }) : m),
+    });
+    expect(await resultOf('batch.limit', alter)).toMatchObject(inconclusive);
+  });
+
+  it('may send a snapshot in place of the first batch', async () => {
+    const alter = (): Alteration => ({
+      toReplica: (m) => {
+        if (m.type !== 'batches') return m;
+        const left = withBatches(m, (all) => all.filter((b) => b.serial !== 1));
+        const reset = {
+          type: 'reset',
+          snapshot: { name: 's', serial: 1, summaryDigest: 'd' },
+        } as const;
+        const [first] = m.batches as unknown as readonly Message[];
+        if (first.serial !== 1) return m;
+        return left ? [reset, left] : reset;
+      },
+    });
+    for (const id of ['batch.durable', 'batch.sentAgain', 'batch.sentAgainAfterReconnect']) {
+      expect(await resultOf(id, alter)).toMatchObject(inconclusive);
+    }
+  });
+
+  it('may send a batch of its own before it answers a catchUp', async () => {
+    const alter = (): Alteration => {
+      let last: Message;
+      return {
+        toReplica: (m) => {
+          if (m.type !== 'batches') return m;
+          [last] = (m.batches as unknown as readonly Message[]).slice(-1);
+          const own = withMembers(last, { serial: 4, batchNumber: 9 });
+          return [withMembers(m, { batches: [own] as unknown as Value }), m];
+        },
+      };
+    };
+    expect(await resultOf('catchUp.asked', alter)).toMatchObject(passed);
+  });
+
+  describe('and learns late of the end of a connection', () => {
+    let late: ExampleServer;
+    beforeAll(async () => {
+      late = await startExampleServer(100);
+    });
+    afterAll(() => late.close());
+
+    it('passes the checks of the writer ids', async () => {
+      const { results } = await checkSequencer(optionsOf(late));
+      expect(failuresOf(results)).toEqual([]);
+      expect(results.filter((r) => r.status === 'notChecked').map((r) => r.id)).toEqual(PRESENCE);
+    });
+  });
 });
 
 describe('options that cannot be used', () => {

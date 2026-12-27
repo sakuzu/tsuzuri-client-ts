@@ -20,6 +20,9 @@ const HEADER = [
 ].join('\n');
 const CODE = /\.(ts|mts|cts|js|mjs|cjs|go)$/;
 
+/** A command says first what runs it */
+const startsWithHeader = (text) => text.replace(/^#!\/usr\/bin\/env node\n/, '').startsWith(HEADER);
+
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], {
   cwd: ROOT,
   encoding: 'utf8',
@@ -27,7 +30,7 @@ const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclud
   .split('\n')
   .filter((f) => CODE.test(f) && !f.includes('/dist/'));
 
-const missing = files.filter((f) => !readFileSync(join(ROOT, f), 'utf8').startsWith(HEADER));
+const missing = files.filter((f) => !startsWithHeader(readFileSync(join(ROOT, f), 'utf8')));
 if (missing.length > 0) {
   console.error('spdx: files without the SPDX header:');
   for (const f of missing) console.error(`  ${f}`);

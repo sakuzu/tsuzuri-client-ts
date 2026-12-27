@@ -43,6 +43,8 @@ export class CheckFailure extends Error {
   constructor(
     readonly expected: string,
     readonly actual: string,
+    /** Whether it failed as nothing came in time */
+    readonly late = false,
   ) {
     super(`expected ${expected}, came ${actual}`);
   }
@@ -128,7 +130,7 @@ export class CheckRun {
       this.#refuseUnexpected(expected);
       const left = end - Date.now();
       if (left <= 0) {
-        throw new CheckFailure(expected, `${actual()} in ${timeoutMs / 1000} s`);
+        throw new CheckFailure(expected, `${actual()} in ${timeoutMs / 1000} s`, true);
       }
       await this.#change(left);
     }

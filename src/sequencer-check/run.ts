@@ -9,6 +9,7 @@ import { CATCH_UP_CHECKS } from './catch-up-checks.js';
 import { CheckFailure, CheckRun, NotChecked, type Session } from './check-run.js';
 import { HELLO_CHECKS } from './hello-checks.js';
 import { MESSAGE_CHECKS } from './message-checks.js';
+import { PRESENCE_CHECKS } from './presence-checks.js';
 import { cutExchange, invalidOptions } from './report-values.js';
 import type {
   CheckOfReport,
@@ -66,6 +67,7 @@ const CHECKS: readonly Check[] = [
   ...BATCH_CHECKS,
   ...WRITER_CHECKS,
   ...CATCH_UP_CHECKS,
+  ...PRESENCE_CHECKS,
 ];
 
 /** Why the options do not hold what a check needs (null when they do) */

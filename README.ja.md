@@ -98,6 +98,8 @@ console.log(b.getShownValue(note, 'color')); // 'blue'
 - `@sakuzu/tsuzuri-client`: クライアントの本体。レプリカ、履歴、接続、presence、送信を待つ編集のストア、
   取り込みのブロック
 - `@sakuzu/tsuzuri-client/testing`: メモリーの中のシーケンサー
+- `@sakuzu/tsuzuri-client/sequencer-check`: 自分で書いたサーバーを確かめる関数。コマンド
+  `tsuzuri-check-sequencer` と同じ事をします ([試験する](docs/server.ja.md#試験する))
 - `@sakuzu/tsuzuri-client/socket-worker`: WebSocket を持つ Worker のスクリプト
 - `@sakuzu/tsuzuri-client/rules`: 拡張を書く方のための入口。マイナーバージョンで変わる事があります
 
@@ -119,10 +121,10 @@ console.log(b.getShownValue(note, 'color')); // 'blue'
 ## 版
 
 パッケージの版は semantic versioning に従い、プロトコルの版とは別に付けます。変更は
-[CHANGELOG.md](CHANGELOG.md) に書きます (英語のみ)。1.0.0 は Tsuzuri 1.0.0 を実装し、そのテストベクトルを
+[CHANGELOG.md](CHANGELOG.md) に書きます (英語のみ)。1.1.0 は Tsuzuri 1.0.0 を実装し、そのテストベクトルを
 通します。`@sakuzu/tsuzuri-client/rules` と、`@sakuzu/tsuzuri-client/testing` のうち拡張のテストのための名前
 (`MessageSequencer` など) は、この約束に入りません。使う時は、マイナーバージョンを 1 つに固定してください
-(`~1.0.0`)。
+(`~1.1.0`)。
 
 ## 開発
 

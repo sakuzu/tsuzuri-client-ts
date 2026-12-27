@@ -243,15 +243,57 @@ Section 19 lists what every sequencer must do, and what each capability adds.
 
 ## Test it
 
-The vectors of the protocol check the rules, not the exchange of messages. The test of the example,
-[`test/example-server.test.ts`](../test/example-server.test.ts), is a start for yours. Check at least
-these:
+The vectors of the protocol check the rules, not the exchange of messages. The command
+`tsuzuri-check-sequencer` checks the exchange, with a server that runs, in any language. It connects
+over WebSockets, sends right and wrong messages, and compares what comes with the protocol.
+
+Write its options as the default of a file of JavaScript. These, of
+[`examples/server/check.config.mjs`](../examples/server/check.config.mjs), are for the server of the
+example:
+
+```js
+/** @type {import('@sakuzu/tsuzuri-client/sequencer-check').CheckSequencerOptions} */
+export default {
+  schema: { name: 'example.board', version: '1.0' },
+  createDocument: () => randomUUID(),
+  // The server has no user who may only read: what needs one is not checked
+  getAccess: (_document, user) => {
+    const credential = tokens[user];
+    return credential ? { url: 'ws://127.0.0.1:8787', credential } : null;
+  },
+  createOperations: (id) => [
+    { type: 'create', id, kind: 'note', place: { parent: null, key: 'V' }, fields: {} },
+  ],
+};
+```
+
+Start the server, then run the command:
+
+```sh
+npx -p @sakuzu/tsuzuri-client tsuzuri-check-sequencer check.config.mjs
+```
+
+It writes to the documents `createDocument` gives. Use it only with documents made for the check, and
+never with those of your users.
+
+- `getAccess` gives how each of four users connects: `writer` and `otherWriter` may write and are two
+  people, `reader` may only read, and `badCredential` is refused. Give null for one you do not have
+- `createOperations` gives operations your schema takes, which make the record of the id given
+- `restart` kills the server and starts it again. With it, the command checks that what was accepted
+  is still there
+
+Each check says `passed`, `failed` with what was expected and exchanged, or `notChecked` with the
+reason. The command exits with 1 when a check failed, with 2 when none failed but the server was not
+available for some, and with 3 when it could not start. `--only <id>` runs one check, and `--json`
+prints the report as JSON. A test in JavaScript calls `checkSequencer` of
+`@sakuzu/tsuzuri-client/sequencer-check` with the same options, and reads the report.
+
+The command does not check everything: the end of its report names what it leaves out, such as
+snapshots and blocks. Nor can it see inside your server. Check these with tests of your own. The test
+of the example, [`test/example-server.test.ts`](../test/example-server.test.ts), is a start:
 
 - Two clients that write at the same time come to one document: compare the
   `summaryDigest(summarize(replica.confirmed))` of each
-- A connection that breaks right after a batch was sent leaves the batch in the log once
-- What was accepted is there after the process is killed, and nobody hears of a batch that could not
-  be kept
+- Nobody hears of a batch that could not be kept
 - A batch that can be read and not written is refused, and the document still opens
 - A log of many megabytes comes to a new client
-- A user never writes as the writer of another

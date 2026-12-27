@@ -1,6 +1,6 @@
 {
   "name": "@sakuzu/tsuzuri-client",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A client of the Tsuzuri protocol: the rules that apply batches of changes in the order of one serial, the replica of a writer, its history, the compact form, and the connection to a sequencer.",
   "keywords": [
     "tsuzuri",
@@ -52,7 +52,11 @@
       "default": "./dist/socket-worker.js"
     }
   },
+  "bin": {
+    "tsuzuri-check-sequencer": "./bin/check-sequencer.js"
+  },
   "files": [
+    "bin",
     "dist",
     "LICENSE",
     "CHANGELOG.md"
@@ -68,8 +72,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "biome check src test scripts examples && node scripts/spdx.mjs && markdownlint --ignore node_modules --ignore \"**/node_modules\" \"**/*.md\" && node scripts/check-neutral.mjs && node scripts/check-extension-terms.mjs",
-    "lint:fix": "biome check --write src test scripts examples",
+    "lint": "biome check src test scripts examples bin && node scripts/spdx.mjs && markdownlint --ignore node_modules --ignore \"**/node_modules\" \"**/*.md\" && node scripts/check-neutral.mjs && node scripts/check-extension-terms.mjs",
+    "lint:fix": "biome check --write src test scripts examples bin",
     "test": "vitest run",
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "docs:api": "typedoc",

@@ -4,7 +4,7 @@
     "enabled": false
   },
   "files": {
-    "includes": ["src/**", "test/**", "scripts/**", "examples/**", "!**/dist", "!**/node_modules"]
+    "includes": ["src/**", "test/**", "scripts/**", "examples/**", "bin/**", "!**/dist", "!**/node_modules"]
   },
   "assist": {
     "actions": {

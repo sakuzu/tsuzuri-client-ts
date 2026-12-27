@@ -4,6 +4,16 @@ All notable changes to `@sakuzu/tsuzuri-client` are recorded here. This file fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The package follows semantic versioning,
 apart from the version of the protocol it implements, and each version published is tagged `vX.Y.Z`.
 
+## [1.1.0] - Unreleased
+
+It implements Tsuzuri 1.0.0, as 1.0.0 does. It adds:
+
+- The command `tsuzuri-check-sequencer`, and `checkSequencer` in
+  `@sakuzu/tsuzuri-client/sequencer-check`: they connect to a sequencer that runs, whatever it is
+  written in, and check that it exchanges the messages of the protocol as the specification says.
+  `docs/server.md` tells how to use them. They do not check snapshots, blocks and some other parts,
+  which their report names
+
 ## [1.0.0] - 2026-12-26
 
 The first version. It implements Tsuzuri 1.0.0, and passes its test vectors.

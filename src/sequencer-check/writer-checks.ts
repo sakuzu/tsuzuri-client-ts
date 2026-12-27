@@ -107,6 +107,8 @@ export const WRITER_CHECKS: readonly Check[] = [
     users: ['otherWriter'],
     run: async (t) => {
       const writer = await writerOfAnother(t);
+      // While the sequencer takes the other user for connected, it is that which closes the hello
+      (await adoptOfAnother(t, writer)).end();
       const c = await t.openSurely('writer');
       t.hello(c, { writer });
       await t.closing(c, 'writerInUse', true);
