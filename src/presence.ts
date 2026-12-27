@@ -267,9 +267,11 @@ export class Presence {
    * and this writer's is sent whole when it shows a member
    */
   connect(link: PresenceLink, terms: PresenceTerms): void {
-    this.#forgetOthers();
     this.#link = link;
     this.#terms = terms;
+    this.#forgetOthers();
+    // A listener ended this connection, or opened another
+    if (this.#link !== link) return;
     if (this.passedOn && (this.#state.size > 0 || this.#drags.size > 0)) {
       link.send(wholeMessage(this.#state, this.#drags, null));
     }

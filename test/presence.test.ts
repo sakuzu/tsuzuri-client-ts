@@ -378,6 +378,18 @@ describe('the presence of another writer that waits for its serial', () => {
     }
   });
 
+  it('leaves no connection open that a listener ended as it opened', () => {
+    const { presence, receive } = taken();
+    const link = { send: () => {}, getFollowed: () => null };
+    presence.connect(link, { passedOn: true, limit: 0 });
+    receive({ state: { cursor: 1 } });
+    presence.subscribe((_, shown) => {
+      if (!shown) presence.disconnect();
+    });
+    presence.connect(link, { passedOn: true, limit: 0 });
+    expect(presence.passedOn).toBe(false);
+  });
+
   it('is told to every listener in order, though one makes a later one shown', () => {
     const { presence, heard, told, receive, reach } = taken();
     presence.subscribe((_, shown) => {
