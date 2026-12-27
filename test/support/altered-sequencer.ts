@@ -20,6 +20,8 @@ export interface Alteration {
   readonly toSequencer?: (m: Message) => Passed;
   /** A message to the replica */
   readonly toReplica?: (m: Message) => Passed;
+  /** A frame passed to the replica before a message (null: none) */
+  readonly frameToReplica?: (m: Message) => Uint8Array | null;
   /** Whether a frame to the sequencer that is no message passes (it does when omitted) */
   readonly passUnreadable?: boolean;
   /** Whether the replica is told of the end of the connection (it is when omitted) */
@@ -74,6 +76,8 @@ export function alterSockets(createSocket: CreateSocket, alter: () => Alteration
     };
     inner.onmessage = (event) => {
       const m = codecs.fromSequencer.decode(new Uint8Array(event.data as ArrayBuffer));
+      const frame = change.frameToReplica?.(m);
+      if (frame) outer.onmessage?.({ data: frame.slice().buffer } as MessageEvent<ArrayBuffer>);
       for (const x of listOf(change.toReplica ? change.toReplica(m) : m)) {
         const data = codecs.toReplica.encode(x).slice().buffer;
         outer.onmessage?.({ data } as MessageEvent<ArrayBuffer>);

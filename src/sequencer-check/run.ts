@@ -4,6 +4,8 @@
 /** Runs the checks one after the other, and makes the report */
 
 import { DEFAULT_TIMEOUT_MS } from '../time-limit.js';
+import { BATCH_CHECKS } from './batch-checks.js';
+import { CATCH_UP_CHECKS } from './catch-up-checks.js';
 import { CheckFailure, CheckRun, NotChecked, type Session } from './check-run.js';
 import { HELLO_CHECKS } from './hello-checks.js';
 import { MESSAGE_CHECKS } from './message-checks.js';
@@ -16,6 +18,7 @@ import type {
   NotCheckedCause,
   SequencerReport,
 } from './types.js';
+import { WRITER_CHECKS } from './writer-checks.js';
 
 /** The version of the document of the protocol the checks are of */
 const PROTOCOL_VERSION = '1.0.0';
@@ -42,6 +45,9 @@ const NOT_COVERED: readonly string[] = [
 /** The most bytes of a batch or a presence a check sends */
 const MOST_BYTES = 32 * 2 ** 20;
 
+/** The longest time a timer takes */
+const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
+
 /** What a check needs, but for the users: of the options (`restart`), or of the `welcome` */
 type Need = 'restart' | 'durable' | 'batchBytes' | 'presence' | 'presenceBytes';
 
@@ -54,7 +60,13 @@ export interface Check extends CheckOfReport {
   readonly run: (t: CheckRun) => Promise<void>;
 }
 
-const CHECKS: readonly Check[] = [...HELLO_CHECKS, ...MESSAGE_CHECKS];
+const CHECKS: readonly Check[] = [
+  ...HELLO_CHECKS,
+  ...MESSAGE_CHECKS,
+  ...BATCH_CHECKS,
+  ...WRITER_CHECKS,
+  ...CATCH_UP_CHECKS,
+];
 
 /** Why the options do not hold what a check needs (null when they do) */
 async function missingOption(check: Check, t: CheckRun): Promise<string | null> {
@@ -116,7 +128,7 @@ async function runCheck(check: Check, session: Session): Promise<CheckResult> {
     }
     throw error;
   } finally {
-    t.end();
+    await t.end();
   }
 }
 
@@ -135,7 +147,8 @@ export async function checkSequencer(options: CheckSequencerOptions): Promise<Se
   for (const id of only ?? []) {
     if (!CHECKS.some((c) => c.id === id)) throw invalidOptions(`no check has the id ${id}`);
   }
-  if (!(timeoutMs > 0)) throw invalidOptions(`not a time to wait: ${timeoutMs}`);
+  if (!(timeoutMs > 0 && timeoutMs <= LONGEST_TIMEOUT_MS))
+    throw invalidOptions(`not a time to wait: ${timeoutMs}`);
   const session: Session = {
     options,
     timeoutMs,

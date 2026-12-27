@@ -58,8 +58,10 @@ export class RawConnection {
   unreadable: string | null = null;
   /** Whether what comes from now on is not looked at: the check ended it, or let it end */
   released = false;
-  /** Whether its end was waited for */
+  /** Whether it may end without a word: its end is waited for */
   mayEnd = false;
+  /** Whether a `closing` may come at any time: it is waited for later */
+  mayClose = false;
   /** The serial after which batches are to come: that asked for, or that of a snapshot */
   start = 0;
   /** The writer its `hello` named */
@@ -82,7 +84,10 @@ export class RawConnection {
     this.#socket = createSocket(access.url, access.protocols ?? []);
     this.#socket.binaryType = 'arraybuffer';
     this.#socket.onopen = () => {
-      if (this.state === 'opening') this.state = 'open';
+      if (this.state !== 'opening') return;
+      this.state = 'open';
+      // It was given up while it opened
+      if (this.released) this.end();
       // Nothing was exchanged yet, but what waits for it goes on
       this.changed();
     };
