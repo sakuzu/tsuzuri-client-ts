@@ -56,7 +56,12 @@ export {
   union,
 } from './record-sets.js';
 export { batchKey, type IdMap, remapOperation, remapSelection } from './remap.js';
-export { type ReplicaRules, showWaitingAgain, useReplicaRules } from './replica.js';
+export {
+  type MembersOfWrite,
+  type ReplicaRules,
+  showWaitingAgain,
+  useReplicaRules,
+} from './replica.js';
 export { RecordMap, RecordNumbers, RunTable } from './run-table.js';
 export { isSelection, selectionSet } from './selection.js';
 export { cloneShape, deletedAncestor } from './shape.js';

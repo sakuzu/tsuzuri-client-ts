@@ -15,6 +15,7 @@ import {
   applyBatchWithRules,
   type BatchRules,
   type IdMap,
+  type MembersOfWrite,
   RecordingState,
   type ReplicaRules,
   remapOperation,
@@ -37,6 +38,10 @@ export function protocolRules(
     readonly remap?: (op: Operation, map: IdMap) => Operation;
     /** The members every batch written gets (none when omitted) */
     readonly members?: Readonly<Record<string, Value>>;
+    /** Hears what the members of a batch, or of a split, are asked for */
+    readonly written?: (write: MembersOfWrite) => void;
+    /** Hears what the members of a batch made again are asked for */
+    readonly remade?: (batches: IdMap['batches'], writers: readonly string[]) => void;
   },
 ) {
   const { follows, rules } = how;
@@ -117,9 +122,19 @@ export function protocolRules(
         count('heldBack');
         return undefined;
       },
-      members() {
+      view() {
+        count('view');
+        return { waiting: [...(session?.held ?? [])] };
+      },
+      members(write) {
         count('members');
+        how.written?.(write);
         return how.members ?? {};
+      },
+      remapMembers(members, batches, writers) {
+        count('remapMembers');
+        how.remade?.(batches, writers);
+        return members;
       },
       keepsForWriter() {
         count('keepsForWriter');

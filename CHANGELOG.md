@@ -20,6 +20,11 @@ It implements Tsuzuri 1.0.0, as 1.0.0 does. It adds:
 - `TaskSlicer`, and `taskSlicer` the thread shares: work done 50 ms at a time. A `Connection` applies
   the batches, folds the records and reads the files of a snapshot so (its option `slicer`), and the
   page draws in between. `readStoreBlockInTasks` reads the file of a block so
+- `Replica.viewNow` gives what the writer of a replica sees at a moment, and `Replica.write`,
+  `Replica.split` and `UndoHistory.edit` take it as `view`: what lasts (a drag) is written from what
+  its writer saw when it began. For an extension, it holds more than the seen serial: `ReplicaRules`
+  has `view` and `remapMembers`, and its `members` is given what a batch is written from. The option
+  `seen` stays, for a replica of the protocol alone
 - `valueOfField` gives the value of one field of a record, without reading the others
 - The example of a server takes the schema of a product, and what to write first into a new document,
   from a file (`DOCUMENT_FILE`)

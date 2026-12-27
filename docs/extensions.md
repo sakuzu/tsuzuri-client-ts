@@ -118,7 +118,9 @@ records (`RecordSet`, `union`, `subtract` and others).
   `startSocketWorker(self, { extensions: new Extensions([extension]) })` in place of
   `@sakuzu/tsuzuri-client/socket-worker`
 - `useReplicaRules` gives a replica your rules, before it applies any batch. A `ReplicaRules` keeps
-  the shown state too, so it applies the waiting batches again as others come
+  the shown state too, so it applies the waiting batches again as others come. What its `members` adds
+  to a batch may depend on what the writer saw when it began: `view` keeps that, and
+  `Replica.viewNow` hands it to the product, which gives it back to `write`
 - `useStepNaming` gives a history how your extension takes a step back by naming it in one operation
 - An extension that marks the batches it writes adds its marks to `WriteMark` by declaration merging
   of `ExtensionMarks`, and its statuses to `OperationStatus` by that of `ExtensionStatuses`

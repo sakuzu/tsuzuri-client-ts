@@ -254,6 +254,7 @@ const MAIN = [
   'WriterChange',
   'WriterChangeReason',
   'WriterTable',
+  'WriterView',
   'writeStoreBlock',
 ];
 
@@ -298,6 +299,7 @@ const RULES = [
   'liveRunsOf',
   'ManyWrite',
   'mayHoldRecords',
+  'MembersOfWrite',
   'OperationContext',
   'OperationOutcome',
   'OverlayRulesState',

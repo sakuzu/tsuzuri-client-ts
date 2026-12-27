@@ -10,10 +10,15 @@
 
 import type { Value } from '@sakuzu/tabane';
 import { describe, expect, it } from 'vitest';
-import type { Operation } from '../src/batch.js';
+import type { Batch, Operation } from '../src/batch.js';
 import { recordId } from '../src/ids.js';
 import { Replica, type ReplicaOptions } from '../src/replica.js';
-import { type ReplicaRules, showWaitingAgain, useReplicaRules } from '../src/rules.js';
+import {
+  type MembersOfWrite,
+  type ReplicaRules,
+  showWaitingAgain,
+  useReplicaRules,
+} from '../src/rules.js';
 import type { Summary } from '../src/summary.js';
 import { MemoryClient, MemorySequencer, syncClients } from '../src/testing.js';
 import { A, B, DRAWING, L1, S, SETTINGS } from './scenarios/common.js';
@@ -282,7 +287,9 @@ describe('a replica with rules that apply batches as the protocol does', () => {
       'over',
       'made',
       'heldBack',
+      'view',
       'members',
+      'remapMembers',
       'keepsForWriter',
       'remap',
     ];
@@ -314,6 +321,70 @@ describe('a replica with rules that apply batches as the protocol does', () => {
     expect(replica.receive({ ...second, serial: 1 }).own).toBe(true);
     expect(places).toEqual([1]);
     expect(replica.shown.getRecord(recordId(A, 1))).toBeDefined();
+  });
+
+  it('gives its rules back what they kept of what the writer saw, and what became of it', () => {
+    const o: ReplicaOptions = { schema: DRAWING, writer: A };
+    const replica = new Replica(o);
+    const writes: MembersOfWrite[] = [];
+    const remade: (readonly string[])[] = [];
+    useReplicaRules(
+      replica,
+      rulesOf(o, {
+        follows: true,
+        written: (w) => writes.push(w),
+        remade: (_, writers) => remade.push(writers),
+      }),
+    );
+    const layer = (writer: string, n: number): Operation => ({
+      type: 'create',
+      id: recordId(writer, n),
+      kind: 'layer',
+      place: { parent: null, key: `V${n}` },
+    });
+    const waitingOf = (w: MembersOfWrite) => (w.view as { waiting: Batch[] }).waiting;
+    const first = replica.write([layer(A, 1)]);
+    const view = replica.viewNow();
+    replica.write([layer(A, 2)]);
+
+    // What it began from, and not what waits when it is written; the same of the split
+    expect(replica.split([layer(A, 3)], 'edit', { view })).toHaveLength(1);
+    replica.write([layer(A, 3)], 'edit', { view });
+    expect(writes.slice(-2).map((w) => w.largest)).toEqual([true, false]);
+    for (const w of writes.slice(-2)) expect(waitingOf(w)).toEqual([first]);
+    // What it sees now when none is given, and nothing with a serial alone
+    replica.write([layer(A, 4)]);
+    expect(waitingOf(writes.at(-1) as MembersOfWrite)).toHaveLength(3);
+    replica.write([layer(A, 5)], 'edit', { seen: 0 });
+    expect(writes.at(-1)?.view).toBeUndefined();
+
+    const third = '1DDDDDDDDDDDD';
+    // Made again under two writer ids since: the batch of now, and the ids of each change
+    replica.changeWriter(B);
+    replica.changeWriter(third);
+    expect(remade).toHaveLength(10);
+    expect(remade[0]?.[0]).toBe(B);
+    expect(remade.at(-1)?.[0]).toBe(third);
+    replica.write([layer(third, 9)], 'edit', { view });
+    const last = writes.at(-1) as MembersOfWrite;
+    const now = last.latest(first);
+    expect(last.writers[0]).toBe(third);
+    expect(now?.batch).toBe(replica.waiting[0]);
+    expect(now?.maps).toHaveLength(2);
+  });
+
+  it('takes a view of its own only, and not with a seen serial', () => {
+    const replica = new Replica({ schema: DRAWING, writer: A });
+    const other = new Replica({ schema: DRAWING, writer: B });
+    const ops: Operation[] = [
+      { type: 'create', id: recordId(A, 1), kind: 'layer', place: { parent: null, key: 'V' } },
+    ];
+    const refused = expect.objectContaining({ code: 'invalidInput' });
+    expect(() => replica.write(ops, 'edit', { view: other.viewNow() })).toThrow(refused);
+    expect(() => replica.write(ops, 'edit', { view: { seen: 0 } })).toThrow(refused);
+    expect(() => replica.write(ops, 'edit', { view: replica.viewNow(), seen: 0 })).toThrow(refused);
+    expect(replica.waiting).toEqual([]);
+    expect(replica.write(ops, 'edit', { view: replica.viewNow() }).seen).toBe(0);
   });
 
   it('is taken by a replica that applied no batch only', () => {

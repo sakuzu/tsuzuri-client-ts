@@ -174,6 +174,7 @@ export {
   type WriteMark,
   type WriterChange,
   type WriterChangeReason,
+  type WriterView,
 } from './replica.js';
 export {
   type BlockColumn,

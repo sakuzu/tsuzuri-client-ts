@@ -114,7 +114,9 @@ console.log(state.getRecord(id)?.fields.get('votes')); // 2
   `@sakuzu/tsuzuri-client/socket-worker` の代わりに、
   `startSocketWorker(self, { extensions: new Extensions([extension]) })` を呼ぶスクリプトを自分で書きます
 - `useReplicaRules` は、レプリカに自分の規則を渡します。バッチを適用する前に呼びます。`ReplicaRules` は表示する
-  状態も受け持つので、ほかのバッチが届いた時に、待っているバッチを適用し直します
+  状態も受け持つので、ほかのバッチが届いた時に、待っているバッチを適用し直します。`members` がバッチに
+  足す物は、書き手が編集を始めた時に見ていた物で決められます。`view` がそれを覚え、`Replica.viewNow` が
+  製品に渡し、製品が `write` に返します
 - `useStepNaming` は、拡張が 1 つの操作でステップを名指して取り消す方法を、履歴に渡します
 - 書いたバッチに印を付ける拡張は、`ExtensionMarks` の declaration merging で `WriteMark` に印を足します。操作の
   結果は、`ExtensionStatuses` の declaration merging で `OperationStatus` に足します

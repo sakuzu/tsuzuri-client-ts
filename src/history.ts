@@ -54,6 +54,7 @@ import {
   resetsOf,
   WAITING_SERIAL,
   type WriterChange,
+  type WriterView,
 } from './replica.js';
 import { mergeOf } from './schema.js';
 import { isSelection, selectionIds } from './selection.js';
@@ -868,7 +869,9 @@ export class UndoHistory {
     options: {
       readonly join?: boolean;
       readonly spread?: ReadonlySet<Operation>;
-      /** The serial its writer saw when it began ({@link Replica.write}) */
+      /** What its writer saw when it began ({@link Replica.viewNow}); what it sees now if omitted */
+      readonly view?: WriterView;
+      /** The serial its writer saw when it began, without a view ({@link Replica.write}) */
       readonly seen?: number;
     } = {},
   ): number {
@@ -880,8 +883,13 @@ export class UndoHistory {
     this.#lastEdit = null;
     let first: number | undefined;
     let made = 0;
+    // The batches of one edit are written from what its writer saw before the first
+    const from =
+      options.view === undefined && options.seen === undefined
+        ? { view: this.replica.viewNow() }
+        : { view: options.view, seen: options.seen };
     try {
-      for (const ops of this.replica.split(operations, purpose)) {
+      for (const ops of this.replica.split(operations, purpose, from)) {
         const spread = indexesOf(ops, options.spread);
         const intents = this.#intents(
           ops,
@@ -889,7 +897,7 @@ export class UndoHistory {
           { writer, batchNumber: this.replica.nextBatchNumber },
           { spread, ...(step && { earlier: step.parts }) },
         );
-        const { batchNumber: batch } = this.#writeAfter(ops, purpose, made, options.seen);
+        const { batchNumber: batch } = this.#writeAfter(ops, purpose, made, from);
         const part = this.#part(batch, ops, spread, intents);
         if (step) {
           step.parts.push(part);
@@ -931,9 +939,14 @@ export class UndoHistory {
    * Makes one of the batches of a write split into batches, after `made` operations of it made in
    * the batches before: a refusal tells how many those were
    */
-  #writeAfter(operations: readonly Operation[], purpose: string, made: number, seen?: number) {
+  #writeAfter(
+    operations: readonly Operation[],
+    purpose: string,
+    made: number,
+    from: { readonly view?: WriterView; readonly seen?: number },
+  ) {
     try {
-      return this.replica.write(operations, purpose, seen === undefined ? {} : { seen });
+      return this.replica.write(operations, purpose, from);
     } catch (e) {
       if (made === 0 || !(e instanceof TsuzuriError) || e.code !== 'skipped') throw e;
       throw new TsuzuriError('skipped', e.message, {
@@ -991,8 +1004,9 @@ export class UndoHistory {
     const batches: number[] = [];
     let made = 0;
     try {
-      for (const ops of this.replica.split(operations, purpose)) {
-        batches.push(this.#writeAfter(ops, purpose, made).batchNumber);
+      const from = { view: this.replica.viewNow() };
+      for (const ops of this.replica.split(operations, purpose, from)) {
+        batches.push(this.#writeAfter(ops, purpose, made, from).batchNumber);
         made += ops.length;
       }
     } finally {
@@ -1278,7 +1292,8 @@ export class UndoHistory {
     if (ops.length === 0) return 'unchanged';
     joinMany(this.replica.shown, ops, refs, written, writes, many);
     joinTexts(ops, refs, written, writes, many);
-    const parts = this.replica.split(ops, direction);
+    const fromView = { view: this.replica.viewNow() };
+    const parts = this.replica.split(ops, direction, fromView);
     let first: number | undefined;
     let at = 0;
     for (const part of parts) {
@@ -1289,7 +1304,7 @@ export class UndoHistory {
       for (let i = from; i < at; i++) (refs[i] as { batchNumber: number }).batchNumber = number;
       let batch: number;
       try {
-        ({ batchNumber: batch } = this.replica.write(part, direction));
+        ({ batchNumber: batch } = this.replica.write(part, direction, fromView));
       } catch (e) {
         // A later batch that would be skipped whole: its targets keep their marks, and go with the
         // step as targets it could not write. With a report, so does a later batch that throws

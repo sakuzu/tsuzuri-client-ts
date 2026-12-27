@@ -428,12 +428,61 @@ export interface ReplicaRules {
    * received meanwhile is refused with. A batch accepted at the next serial waits as accepted
    */
   heldBack?(): TsuzuriError | undefined;
-  /** Members every batch written now gets, which its digest takes */
-  members?(): Readonly<Record<string, Value>>;
+  /**
+   * What the extension keeps of what the writer sees now ({@link Replica.viewNow}), given back to
+   * {@link ReplicaRules.members} when a batch is written from it. It holds waiting batches as they
+   * are, and not by their numbers: {@link MembersOfWrite.latest} tells what became of them
+   *
+   * @param isLate - Whether the product does not show a record as the replica does yet
+   */
+  view?(isLate?: (id: string) => boolean): unknown;
+  /** Members a batch written now gets, which its digest takes */
+  members?(write: MembersOfWrite): Readonly<Record<string, Value>>;
+  /**
+   * The members of a waiting batch made again under a new writer id ({@link Replica.changeWriter}),
+   * which name batches of its own by `batches` (by the keys of {@link batchKey}) and writers of
+   * `writers` only: the new one and the previous writers the batch names. As they were when omitted
+   */
+  remapMembers?(
+    members: Readonly<Record<string, Value>>,
+    batches: IdMap['batches'],
+    writers: readonly string[],
+  ): Readonly<Record<string, Value>>;
   /** Whether an operation of a batch of this writer that is of a status is kept for the writer */
   keepsForWriter?(status: OperationStatus): boolean;
   /** An operation made again under a new writer id ({@link Replica.changeWriter}) */
   remap?(op: Operation, map: IdMap): Operation;
+}
+
+/** What a batch is written from, for the members an extension adds to it */
+export interface MembersOfWrite {
+  readonly operations: readonly Operation[];
+  /**
+   * What the extension kept of what the writer saw ({@link ReplicaRules.view}); undefined for a
+   * batch written with a seen serial alone
+   */
+  readonly view: unknown;
+  /** The writer ids the batch may name: the one of the replica, and the previous writers it names */
+  readonly writers: readonly string[];
+  /**
+   * Whether the operations are to be split into batches ({@link Replica.split}): the members are to
+   * take no fewer bytes than those of any batch of a part of the operations
+   */
+  readonly largest: boolean;
+  /**
+   * A batch the view holds as it is now, with the ids each change of the writer id since gave its
+   * records ({@link Replica.changeWriter}), in their order; undefined when it could not be made again
+   */
+  latest(batch: Batch): { readonly batch: Batch; readonly maps: readonly IdMap[] } | undefined;
+}
+
+/**
+ * What the writer of a replica sees at a moment ({@link Replica.viewNow}): a batch that ends what
+ * began before (a drag) is written from what its writer saw when it began
+ */
+export interface WriterView {
+  /** The serial the writer saw: the confirmed serial of the replica then */
+  readonly seen: number;
 }
 
 /** Gives a replica the rules of an extension ({@link useReplicaRules}) */
@@ -505,6 +554,10 @@ export class Replica {
   #sharesWriter = false;
   /** The numbers of the batches of the writer id of now dropped before they were sent */
   readonly #dropped = new Set<number>();
+  /** What an extension kept of what the writer saw, by the views given ({@link viewNow}) */
+  readonly #views = new WeakMap<WriterView, { readonly extension: unknown }>();
+  /** The batches made again under another writer id: what each became (null when it could not be) */
+  readonly #becameOf = new WeakMap<Batch, { readonly batch: Batch; readonly map: IdMap } | null>();
   /** How many times it was reset */
   #resets = 0;
   /** What the waiting batches read of the tree (null until it is asked for) */
@@ -743,13 +796,76 @@ export class Replica {
   }
 
   /**
+   * What the writer sees now: the confirmed serial, and what an extension of the schema keeps of the
+   * batches that wait. What lasts (a drag) takes it when it begins, and gives it to {@link write} or
+   * to the history when it ends. It is of this replica only, and is not kept outside of memory
+   *
+   * @param options.isLate - For a product that shows the changes of the replica later than they come
+   *   (in a store of its own, a part at a time): whether it does not show a record as the replica
+   *   does yet. None when omitted
+   */
+  viewNow(options: { readonly isLate?: (id: string) => boolean } = {}): WriterView {
+    const view: WriterView = Object.freeze({ seen: this.#confirmed.serial });
+    this.#views.set(view, { extension: this.#rules?.view?.(options.isLate) });
+    return view;
+  }
+
+  /** The members an extension adds to a batch of operations written from a view */
+  #membersFor(
+    operations: readonly Operation[],
+    from: { readonly seen?: number; readonly view?: WriterView },
+    previousWriters: readonly string[],
+    largest: boolean,
+  ): Readonly<Record<string, Value>> {
+    const rules = this.#rules;
+    if (!rules?.members) return {};
+    let view: unknown;
+    if (from.view) view = this.#views.get(from.view)?.extension;
+    else if (from.seen === undefined) view = rules.view?.();
+    return rules.members({
+      operations,
+      view,
+      writers: [this.#writer, ...previousWriters],
+      largest,
+      latest: (batch) => {
+        const maps: IdMap[] = [];
+        let now = batch;
+        for (;;) {
+          const next = this.#becameOf.get(now);
+          if (next === null) return undefined;
+          if (next === undefined) return { batch: now, maps };
+          now = next.batch;
+          maps.push(next.map);
+        }
+      },
+    });
+  }
+
+  /** The seen serial of a write from a view of this replica, or from a serial */
+  #seenOf(from: { readonly seen?: number; readonly view?: WriterView }): number {
+    if (!from.view) return from.seen ?? this.#confirmed.serial;
+    if (from.seen !== undefined || !this.#views.has(from.view)) {
+      throw new TsuzuriError(
+        'invalidInput',
+        from.seen === undefined
+          ? 'the view is not one this replica gave'
+          : 'a batch is written from a view or from a seen serial, not both',
+      );
+    }
+    return from.view.seen;
+  }
+
+  /**
    * Makes a batch of operations, applies it over the shown state at once and keeps it to be sent
    *
-   * @param options.seen - The serial its writer saw when it began, an earlier one than the confirmed
-   *   serial for a batch that ends what began before (a drag). The confirmed serial when omitted
+   * @param options.view - What its writer saw when it began ({@link viewNow}), for a batch that ends
+   *   what began before (a drag). What the writer sees now when omitted
+   * @param options.seen - The serial its writer saw when it began, for a replica of the protocol
+   *   alone: an extension that reads more of what the writer saw reads it of `view` only
    * @param options.members - Members an extension of the schema adds to a batch (the protocol,
    *   section 22), by their names: the digest of the batch takes them. None when omitted
-   * @throws TsuzuriError (`invalidInput`) for a member no extension of the schema adds to a batch
+   * @throws TsuzuriError (`invalidInput`) for a member no extension of the schema adds to a batch,
+   *   a view another replica gave, and a view with a seen serial
    * @throws TsuzuriError (`skipped`) when the batch would be skipped whole even now (nothing is
    *   kept)
    * @throws TsuzuriError (`schema`) once the replica was closed with `schema` ({@link close}): the
@@ -758,13 +874,21 @@ export class Replica {
   write(
     operations: readonly Operation[],
     purpose = 'edit',
-    options: { readonly seen?: number; readonly members?: Readonly<Record<string, Value>> } = {},
+    options: {
+      readonly view?: WriterView;
+      readonly seen?: number;
+      readonly members?: Readonly<Record<string, Value>>;
+    } = {},
   ): Batch {
     if (this.#closed) {
       throw new TsuzuriError('schema', 'the replica was closed with schema: it writes no batch');
     }
     const previousWriters = this.#namedPreviousWriters();
-    const members = { ...this.#rules?.members?.(), ...options.members };
+    const seen = this.#seenOf(options);
+    const members = {
+      ...this.#membersFor(operations, options, previousWriters, false),
+      ...options.members,
+    };
     for (const m of Object.keys(members)) {
       if (!this.#members.includes(m)) {
         throw new TsuzuriError('invalidInput', `no extension of the schema adds ${m} to a batch`);
@@ -774,7 +898,7 @@ export class Replica {
       ...members,
       writer: this.#writer,
       batchNumber: this.#nextBatch,
-      seen: options.seen ?? this.#confirmed.serial,
+      seen,
       purpose,
       operations,
       ...(previousWriters.length > 0 && { previousWriters }),
@@ -789,16 +913,23 @@ export class Replica {
    * of its batch is within {@link batchBytes}, else lists each within it (`batch-bytes.ts`). The
    * operations of one record next to each other stay in one batch; those over the limit alone are
    * a batch of their own, which the sequencer refuses
+   *
+   * @param options.view - What the batches are written from: the one each is then given to
+   *   {@link write} with, as an extension may add members to them by it
    */
-  split(operations: readonly Operation[], purpose = 'edit'): (readonly Operation[])[] {
+  split(
+    operations: readonly Operation[],
+    purpose = 'edit',
+    options: { readonly view?: WriterView; readonly seen?: number } = {},
+  ): (readonly Operation[])[] {
     const previousWriters = this.#namedPreviousWriters();
-    const members = this.#rules?.members?.();
+    const members = this.#membersFor(operations, options, previousWriters, true);
     const parts = splitByBytes(
       {
         writer: this.#writer,
         purpose,
         ...(previousWriters.length > 0 && { previousWriters }),
-        ...(members && Object.keys(members).length > 0 && { members }),
+        ...(Object.keys(members).length > 0 && { members }),
       },
       operations,
       this.batchBytes,
@@ -1400,9 +1531,10 @@ export class Replica {
     const remake = (b: Batch, number: number): Batch => {
       const m: IdMap = { ...map, rows: rowsOf(previous, writer, rowRuns) };
       const rules = this.#rules;
+      const members = membersOf(b, this.#members);
       return {
-        // A batch made again holds the members an extension added to it as they were
-        ...membersOf(b, this.#members),
+        // A batch made again holds the members an extension added to it, which may name its batches
+        ...(rules?.remapMembers?.(members, batches, [writer, ...previousWriters]) ?? members),
         writer,
         batchNumber: number,
         seen: b.seen,
@@ -1448,6 +1580,7 @@ export class Replica {
       }
       if (applied.skipped) {
         // Kept for its writer: its ids, names and number stay taken
+        this.#becameOf.set(w.batch, null);
         failed.push({ batch: w.batch, reason: applied.skipped.reason });
         continue;
       }
@@ -1467,15 +1600,18 @@ export class Replica {
       }
     }
     const made: Batch[] = [];
+    const madeMap: IdMap = { ...map, rows: rowsOf(previous, writer, rowRuns) };
     for (const { before, batch } of again) {
       // Its marks follow its new number
       const marks = this.#batchMarks.get(batchKey(previous, before.batchNumber));
       this.#batchMarks.delete(batchKey(previous, before.batchNumber));
       if (marks) this.#batchMarks.set(batchKey(writer, batch.batchNumber), marks);
+      this.#becameOf.set(before, { batch, map: madeMap });
       try {
         made.push(this.#make(batch));
       } catch (e) {
         if (!(e instanceof TsuzuriError) || e.code !== 'skipped') throw e;
+        this.#becameOf.set(before, null);
         renumbered.delete(before.batchNumber);
         failed.push({ batch: before, reason: e.details?.reason as SkipReason });
       }
