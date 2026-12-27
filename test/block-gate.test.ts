@@ -72,7 +72,12 @@ class Blocks implements BlockStore {
   }
 }
 
-function client(server: ReturnType<typeof sequencer>, writer: string, blocks: Blocks) {
+function client(
+  server: ReturnType<typeof sequencer>,
+  writer: string,
+  blocks: Blocks,
+  setTimer: (task: () => void, ms: number) => void = (task) => setTimeout(task, 1),
+) {
   const replica = new Replica({ schema: DRAWING, writer, blocks });
   const connection = new Connection({
     replica,
@@ -80,7 +85,7 @@ function client(server: ReturnType<typeof sequencer>, writer: string, blocks: Bl
     document: DOCUMENT,
     getCredential: () => 'token',
     blocks,
-    setTimer: (task) => setTimeout(task, 1),
+    setTimer,
   });
   connection.connect();
   return { replica, connection };
@@ -186,6 +191,47 @@ describe('a connection that fetches the blocks of the batches', () => {
     b.connection.connect();
     await until(() => b.replica.confirmed.serial === server.hub.log.length);
     expect(bBlocks.fetches).toEqual(['blk', 'blk']);
+    expect(b.replica.confirmed.getRecord(rid(A, 5))?.fields.get('p.i')).toBe(4);
+  });
+
+  it('fetches at once when opened again after a close, whatever failed before', async () => {
+    const server = sequencer();
+    const a = client(server, A, new Blocks({ blk: ROWS }).hold('blk'));
+    const bBlocks = new Blocks({ blk: ROWS });
+    bBlocks.failures.set('blk', 4);
+    // The waits before a block is fetched again, which a test lets end by itself
+    const waits: { readonly ms: number; readonly end: () => void }[] = [];
+    const b = client(server, B, bBlocks, (task, ms) => {
+      if (ms >= 1000) waits.push({ ms, end: task });
+      else setTimeout(task, 1);
+    });
+    await settle(server, a, b);
+    a.replica.write([attach(1)], 'import');
+    a.connection.sendWaiting();
+    await until(() => waits.length === 1);
+    waits[0]?.end();
+    await until(() => waits.length === 2);
+    expect(waits.map(({ ms }) => ms)).toEqual([1000, 2000]);
+    b.connection.close();
+    b.connection.connect();
+    // Fetched without the wait before, and the waits are counted from the shortest again
+    await until(() => waits.length === 3);
+    expect(bBlocks.fetches).toHaveLength(3);
+    expect(waits[2]?.ms).toBe(1000);
+    // The wait of before the close ends while the next one runs: nothing is fetched for it
+    waits[1]?.end();
+    await idle(20);
+    expect(bBlocks.fetches).toHaveLength(3);
+    // A fetch that runs as the connection is closed fails: it is not one of the next connection
+    bBlocks.holding = true;
+    waits[2]?.end();
+    await until(() => bBlocks.fetches.length === 4);
+    b.connection.close();
+    b.connection.connect();
+    await until(() => bBlocks.fetches.length === 5);
+    bBlocks.release();
+    await until(() => b.replica.confirmed.serial === server.hub.log.length);
+    expect(waits).toHaveLength(3);
     expect(b.replica.confirmed.getRecord(rid(A, 5))?.fields.get('p.i')).toBe(4);
   });
 });

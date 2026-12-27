@@ -32,6 +32,8 @@ It changes:
 - A `Connection` told to open a snapshot, whose store of blocks has no `readFiles`, tells one error
   of the code `environment` and closes. Before, it asked again and again without an end, and held
   the thread
+- A `Connection` closed and opened again fetches at once the blocks that failed before. Before, it
+  still waited as after those failures, up to 30 seconds
 - A `Connection` whose writer id cannot be used names a new one when it connects again, and the
   replica takes it (`onWriterChange`) once it caught up, as the protocol says (section 11.5). Before,
   it took it at once, and the document got twice a batch the sequencer had taken and the replica had

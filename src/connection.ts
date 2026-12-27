@@ -864,8 +864,9 @@ export class Connection {
   /**
    * Closes the connection until `connect` is called: nothing opens meanwhile, and what was begun
    * before (a wait before connecting again, a credential being asked, a transport or a snapshot
-   * being opened) is left, and the batches that waited for their turn are forgotten (a block being
-   * fetched is fetched to its end, and held). What the writer shows in the presence is kept, and
+   * being opened) is left, and the batches that waited for their turn are forgotten, with the wait
+   * before a block that failed is fetched again (a block being fetched is fetched to its end, and
+   * held). What the writer shows in the presence is kept, and
    * sent when the connection opens again (a writer that leaves the document calls
    * `Presence.leave` first); the sequencer tells the others the writer is gone once its connection
    * ended. A document being opened into a state of the product is abandoned (`DocumentOpening`)
@@ -879,6 +880,7 @@ export class Connection {
       this.#after = 0;
       this.#foldTurn++;
       this.#triesSameWriter = false;
+      this.#gate.forgetFailures();
       this.#options.transport.close();
       // Told once closed: a listener may connect it again, and the presence is told all the same
       this.#setStatus('closed');

@@ -14,7 +14,8 @@
  *
  * A block that cannot be fetched stops the batches there: the source of the blocks tells it, and
  * the gate fetches it again after a while (1 second, twice as long each time up to 30 seconds).
- * Nothing is skipped.
+ * Nothing is skipped. The failures are those of one opening by the product: closing the connection
+ * forgets them (`forgetFailures`).
  *
  * With a source of blocks that cannot fetch (`has` and `load`), every block is taken as held.
  *
@@ -80,18 +81,25 @@ function attachedBlocks(batch: Batch): string[] {
   return [...new Set(attaches.map((op) => op.block))];
 }
 
+/** What the gate knows of the fetches since the connection was closed last */
+interface Fetches {
+  /** The blocks being fetched */
+  readonly loading: Set<string>;
+  /** The failures in a row */
+  failures: number;
+  /** Whether a fetch failed and the gate waits to fetch again */
+  waiting: boolean;
+}
+
+const newFetches = (): Fetches => ({ loading: new Set(), failures: 0, waiting: false });
+
 /** The blocks the batches attach, fetched before the batches are applied */
 export class BlockGate {
   readonly #blocks: BlockStore | null;
   readonly #source: BlockStore | null;
   readonly #ready: () => void;
   readonly #setTimer: (task: () => void, ms: number) => void;
-  /** The blocks being fetched */
-  readonly #loading = new Set<string>();
-  /** The failures in a row */
-  #failures = 0;
-  /** Whether a fetch failed and the gate waits to fetch again */
-  #waiting = false;
+  #fetches = newFetches();
 
   /**
    * @param blocks - The blocks of the document
@@ -111,7 +119,16 @@ export class BlockGate {
 
   /** Whether a fetch failed, and the blocks are fetched again after a while */
   get failing(): boolean {
-    return this.#waiting;
+    return this.#fetches.waiting;
+  }
+
+  /**
+   * Forgets the failures, and the wait after them: the connection was closed, and opened again it
+   * fetches at once. A fetch that runs still gives its blocks, and its failure counts no more (a
+   * source may end the fetches as the connection is closed)
+   */
+  forgetFailures(): void {
+    this.#fetches = newFetches();
   }
 
   /** Whether every block a batch attaches is held */
@@ -123,28 +140,29 @@ export class BlockGate {
 
   /** Fetches the blocks the batches attach that are not held, those of the first batches first */
   want(batches: Iterable<Batch>): void {
-    if (this.#waiting) return;
+    const fetches = this.#fetches;
+    if (fetches.waiting) return;
     const list = [...batches];
     const blocks = this.#blocks;
     if (!blocks) return;
     for (const batch of list) {
       const names = attachedBlocks(batch).filter(
-        (name) => !blocks.has?.(name) && !this.#loading.has(name),
+        (name) => !blocks.has?.(name) && !fetches.loading.has(name),
       );
       if (names.length === 0) continue;
-      for (const name of names) this.#loading.add(name);
+      for (const name of names) fetches.loading.add(name);
       const done = () => {
-        for (const name of names) this.#loading.delete(name);
+        for (const name of names) fetches.loading.delete(name);
       };
       (blocks.load?.(names) ?? Promise.resolve()).then(
         () => {
           done();
-          this.#failures = 0;
+          fetches.failures = 0;
           this.#ready();
         },
         () => {
           done();
-          this.#failed();
+          this.#failed(fetches);
         },
       );
     }
@@ -235,13 +253,13 @@ export class BlockGate {
    * A fetch failed: the blocks are fetched again after a while, when they are wanted then (the
    * caller asks again once told, `ready`)
    */
-  #failed(): void {
-    if (this.#waiting) return;
-    this.#waiting = true;
-    const wait = Math.min(1000 * 2 ** this.#failures++, MAX_DELAY);
+  #failed(fetches: Fetches): void {
+    if (fetches !== this.#fetches || fetches.waiting) return;
+    fetches.waiting = true;
+    const wait = Math.min(1000 * 2 ** fetches.failures++, MAX_DELAY);
     this.#setTimer(() => {
-      this.#waiting = false;
-      this.#ready();
+      fetches.waiting = false;
+      if (fetches === this.#fetches) this.#ready();
     }, wait);
     this.#ready();
   }
