@@ -13,15 +13,25 @@ import { isSameValue, type Value } from '@sakuzu/tabane';
 import type { Place } from './batch.js';
 import { TsuzuriError } from './errors.js';
 import { base32, parseRecordId, recordId } from './ids.js';
+import { dropKey, entriesBut, isKeyRead, LazyMap } from './lazy-map.js';
 import { compareKeys, rowKey } from './order-key.js';
 import { PreviousRecords } from './previous-records.js';
 import { hasId, type RecordRun, type RecordSet } from './record-sets.js';
 import { RecordMap, RunTable } from './run-table.js';
-import { fieldSchemaOf, type Schema } from './schema.js';
-import { cloneShape, pointsOf, type Revision, type Shape, shapeFromValue, walk } from './shape.js';
+import { extensionsOf, fieldSchemaOf, type Schema } from './schema.js';
+import {
+  cloneShape,
+  pointsOf,
+  type Revision,
+  type Shape,
+  shapeFromValue,
+  shapeValue,
+  walk,
+} from './shape.js';
 import { cloneText, cloneTexts, type TextTable, tableOfWhole } from './text.js';
 import { compareUtf8 } from './util.js';
 
+export { LazyMap, READ_ALL } from './lazy-map.js';
 export type { Revision } from './shape.js';
 
 /** A record */
@@ -63,8 +73,24 @@ export interface DocumentRecord {
    * Gives up the shapes of the record to who copies it to write it, when no one else holds them: a
    * record made anew at each read, read from a row. It makes them again when it is read after
    * (optional; undefined when the shapes are shared)
+   *
+   * @param except - Fields whose shapes are not needed: they may be left out
    */
-  takeShapes?(): Map<string, Shape> | undefined;
+  takeShapes?(except?: ReadonlySet<string>): Map<string, Shape> | undefined;
+  /** Gives up the shape of one field as {@link takeShapes} does, the others not read (optional) */
+  takeShape?(field: string): Shape | undefined;
+  /**
+   * The value a reader sees of a field, that of its shape for one that holds a shape, read without
+   * making the shape (optional: {@link valueOfField})
+   */
+  getValue?(field: string): Value | undefined;
+}
+
+/** The value a reader sees of a field of a record (undefined for none), whether it is a shape or not */
+export function valueOfField(r: DocumentRecord, field: string): Value | undefined {
+  if (r.getValue) return r.getValue(field);
+  const shape = r.shapes.get(field);
+  return shape ? shapeValue(shape) : r.fields.get(field);
 }
 
 /**
@@ -567,9 +593,11 @@ export function putFieldValue(
   // Only a field that merges as a shape holds one: the shapes of the others are not read
   const f = fieldSchemaOf(schema, r.kind, field);
   const merged = f.merge === 'shape';
-  const named = merged ? (r.shapes.get(field)?.named ?? null) : null;
-  r.fields.delete(field);
-  if (merged) r.shapes.delete(field);
+  // What the field held is read only for the revisions by names, which an extension adds
+  const keepsNamed = merged && extensionsOf(schema).shapeRevisions.size > 0;
+  const named = keepsNamed ? (r.shapes.get(field)?.named ?? null) : null;
+  dropKey(r.fields, field);
+  if (merged) dropKey(r.shapes, field);
   // A whole write of a text makes new characters and keeps no table of those before it
   if (r.texts?.has(field)) {
     const texts = new Map(r.texts);
@@ -921,114 +949,6 @@ export function cloneRecord(r: DocumentRecord): DocumentRecord {
   };
 }
 
-/** What {@link LazyMap} is told for a key that is not read alone: every entry is read */
-export const READ_ALL: unique symbol = Symbol('read all');
-
-/**
- * A map of what a record holds that reads each key when it is asked for, and every entry only when
- * they are listed: a write of a field reads what it writes, and no other field
- */
-export class LazyMap<K, V> extends Map<K, V> {
-  #read: ((key: K) => V | undefined | typeof READ_ALL) | null;
-  #all: (() => Iterable<readonly [K, V]>) | null;
-  /** The keys taken away before every entry was read */
-  #gone: Set<K> | null = null;
-
-  /**
-   * @param read - The value of a key (undefined for none), {@link READ_ALL} to read every entry
-   * @param all - Every entry, in their order
-   */
-  constructor(
-    read: (key: K) => V | undefined | typeof READ_ALL,
-    all: () => Iterable<readonly [K, V]>,
-  ) {
-    super();
-    this.#read = read;
-    this.#all = all;
-  }
-
-  /** Reads every entry: what was written since goes over them, in their order */
-  #fill(): void {
-    const all = this.#all;
-    if (!all) return;
-    const own = [...super.entries()];
-    this.#read = null;
-    this.#all = null;
-    super.clear();
-    for (const [k, v] of all()) super.set(k, v);
-    for (const [k, v] of own) super.set(k, v);
-    for (const k of this.#gone ?? []) super.delete(k);
-    this.#gone = null;
-  }
-
-  override get(key: K): V | undefined {
-    const read = this.#read;
-    if (!read || super.has(key)) return super.get(key);
-    if (this.#gone?.has(key)) return undefined;
-    const value = read(key);
-    if (value !== READ_ALL) return value as V | undefined;
-    this.#fill();
-    return super.get(key);
-  }
-
-  override has(key: K): boolean {
-    if (!this.#read) return super.has(key);
-    return this.get(key) !== undefined;
-  }
-
-  override set(key: K, value: V): this {
-    this.#gone?.delete(key);
-    return super.set(key, value);
-  }
-
-  override delete(key: K): boolean {
-    const had = this.has(key);
-    super.delete(key);
-    if (this.#all) {
-      this.#gone ??= new Set();
-      this.#gone.add(key);
-    }
-    return had;
-  }
-
-  override clear(): void {
-    this.#read = null;
-    this.#all = null;
-    this.#gone = null;
-    super.clear();
-  }
-
-  override get size(): number {
-    this.#fill();
-    return super.size;
-  }
-
-  override forEach(f: (value: V, key: K, map: Map<K, V>) => void, thisArg?: unknown): void {
-    this.#fill();
-    super.forEach(f, thisArg);
-  }
-
-  override keys(): MapIterator<K> {
-    this.#fill();
-    return super.keys();
-  }
-
-  override values(): MapIterator<V> {
-    this.#fill();
-    return super.values();
-  }
-
-  override entries(): MapIterator<[K, V]> {
-    this.#fill();
-    return super.entries();
-  }
-
-  /** The entries, all of them read */
-  override [Symbol.iterator](): MapIterator<[K, V]> {
-    return this.entries();
-  }
-}
-
 /** The records a record written over holds under it before it reads them whole */
 const RECORDS_UNDER = 3;
 
@@ -1103,7 +1023,7 @@ class RecordOver implements DocumentRecord {
       const under = this.#under;
       this.#fields = new LazyMap<string, Value>(
         (field) => under.fields.get(field),
-        () => under.fields,
+        (known) => entriesBut(under.fields, known),
       );
     }
     return this.#fields;
@@ -1114,11 +1034,38 @@ class RecordOver implements DocumentRecord {
   }
 
   get shapes(): Map<string, Shape> {
-    if (this.#shapes) return this.#shapes;
-    const given = this.#under.takeShapes?.();
-    if (given) this.#own = new Set(given.values());
-    this.#shapes = given ?? new Map(this.#under.shapes);
+    this.#shapes ??= this.#shapesOver(this.#under);
     return this.#shapes;
+  }
+
+  /** The shapes of the record underneath: each is read when it is asked for, if that record can */
+  #shapesOver(under: DocumentRecord): Map<string, Shape> {
+    const own = new Set<Shape>();
+    if (under.takeShape) {
+      this.#own = own;
+      return new LazyMap<string, Shape>(
+        (field) => {
+          const shape = under.takeShape?.(field);
+          if (shape) own.add(shape);
+          return shape;
+        },
+        (known) => {
+          const shapes = under.takeShapes?.(known) ?? new Map<string, Shape>();
+          for (const shape of shapes.values()) own.add(shape);
+          return shapes;
+        },
+      );
+    }
+    if (under instanceof RecordOver) {
+      return new LazyMap<string, Shape>(
+        (field) => under.shapes.get(field),
+        (known) => entriesBut(under.shapes, known),
+      );
+    }
+    const given = under.takeShapes?.();
+    for (const shape of given?.values() ?? []) own.add(shape);
+    if (given) this.#own = own;
+    return given ?? new Map(under.shapes);
   }
 
   set shapes(shapes: Map<string, Shape>) {
@@ -1148,6 +1095,15 @@ class RecordOver implements DocumentRecord {
 
   set texts(texts: Map<string, TextTable> | null | undefined) {
     this.#texts = texts ?? null;
+  }
+
+  getValue(field: string): Value | undefined {
+    const [shapes, fields] = [this.#shapes, this.#fields];
+    // What was read or written of the field is what this record holds of it: else it is underneath
+    const known = (shapes && isKeyRead(shapes, field)) || (fields && isKeyRead(fields, field));
+    if (!known) return valueOfField(this.#under, field);
+    const shape = this.shapes.get(field);
+    return shape ? shapeValue(shape) : this.fields.get(field);
   }
 
   /** Whether no other record holds a shape of this one */

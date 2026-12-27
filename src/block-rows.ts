@@ -46,6 +46,7 @@
  */
 
 import {
+  type ColumnType,
   type CoordinateDimensions,
   isValue,
   type Page,
@@ -59,6 +60,7 @@ import { axesCount, dimensionsOfAxes, pointsFit } from './axes.js';
 import type { Place } from './batch.js';
 import { TsuzuriError } from './errors.js';
 import { elementId, parseElementId, recordId } from './ids.js';
+import type { ColumnSelection } from './row-block-reader.js';
 import {
   type BlockColumn,
   type BlockColumns,
@@ -83,8 +85,8 @@ import {
   shapeValue,
   walk,
 } from './shape.js';
+import { loadShape, type RevisionTuple, type ShapeSummary, shapeSummary } from './shape-summary.js';
 import type { DocumentRecord } from './store.js';
-import { loadShape, type RevisionTuple, type ShapeSummary, shapeSummary } from './summary.js';
 import { compareUtf8, getOwn, setOwn } from './util.js';
 
 /**
@@ -194,6 +196,52 @@ function kindOf(schema: Schema, kind: string): { k: KindSchema; columns: BlockCo
  */
 export function checkColumns(schema: Schema, kind: string): void {
   kindOf(schema, kind);
+}
+
+/** The types of the columns of the rows of a kind: its columns, and the `others` column of its shape */
+export function columnTypesOf(k: KindSchema): Record<string, ColumnType> {
+  const out: Record<string, ColumnType> = {};
+  for (const [name, c] of Object.entries(k.columns ?? {})) {
+    setOwn(out, name, c.type);
+    if (c.others !== undefined) setOwn(out, c.others, 'value');
+  }
+  return out;
+}
+
+/** The types of the columns of the rows of a kind in a snapshot: {@link columnTypesOf}, and the two of a snapshot */
+export function snapshotColumnTypesOf(schema: Schema, kind: string): Record<string, ColumnType> {
+  return { ...columnTypesOf(kindOf(schema, kind).k), [DETAILS]: 'value', [OTHER]: 'value' };
+}
+
+/** The columns of a row of a snapshot that tell what a field of its record holds */
+export function columnsOfField(schema: Schema, kind: string, field: string): ColumnSelection {
+  const out = new Map<string, string | null>([[OTHER, null]]);
+  for (const [name, c] of Object.entries(kindOf(schema, kind).columns)) {
+    if (c.field === field) {
+      out.set(name, null);
+      if (c.type !== 'shape') continue;
+      out.set(DETAILS, null);
+      if (c.others !== undefined) out.set(c.others, null);
+    } else if (c.prefix !== undefined && field.startsWith(c.prefix)) {
+      out.set(name, c.type === 'struct' ? field.slice(c.prefix.length) : null);
+    }
+  }
+  return out;
+}
+
+/** The columns of a row of a snapshot but those of its shape */
+export function columnsButShape(schema: Schema, kind: string): ColumnSelection {
+  const out = new Map<string, string | null>([[OTHER, null]]);
+  for (const [name, c] of Object.entries(kindOf(schema, kind).columns)) {
+    if (c.type !== 'shape') out.set(name, null);
+  }
+  return out;
+}
+
+/** The field the shape column of a kind holds (undefined for a kind without one) */
+export function shapeFieldOf(schema: Schema, kind: string): string | undefined {
+  const { k, columns } = kindOf(schema, kind);
+  return shapeColumn(k, columns)?.column.field;
 }
 
 /** The shape column of a kind and its field, if it has one */
@@ -556,6 +604,35 @@ export function recordOfBlockRow(
   applySnapshotRow(schema, r, shapeName, row, details, other);
   return r;
 }
+
+/**
+ * The value a reader sees of a field of the record of a row of a snapshot, whether it is a shape or
+ * not, without making the shape: the row holds the columns of the field ({@link columnsOfField})
+ *
+ * @throws TsuzuriError (`blockRow`) when a value does not fit its column
+ */
+export function fieldOfSnapshotRow(
+  schema: Schema,
+  kind: string,
+  row: BlockRow,
+  field: string,
+): Value | undefined {
+  const { plain, other } = splitRow(row);
+  if (isObject(other)) {
+    const v = isObject(other.fields) ? getOwn(other.fields as ValueObject, field) : undefined;
+    if (v !== undefined) return v;
+    if (Array.isArray(other.absent) && other.absent.includes(field)) return undefined;
+  }
+  return getOwn(blockRowFields(schema, kind, plain), field);
+}
+
+/** Whether a row of a snapshot holds what no column of its kind does */
+export function hasOtherFields(values: Readonly<Record<string, unknown>>): boolean {
+  return getOwn(values, OTHER) !== undefined;
+}
+
+/** The column of a row of a snapshot of what no column of its kind holds */
+export const OTHER_FIELDS: ColumnSelection = new Map([[OTHER, null]]);
 
 /** A row without its reserved columns, and their values (undefined for none) */
 function splitRow(row: BlockRow): { plain: BlockRow; details: unknown; other: unknown } {

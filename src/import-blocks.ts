@@ -22,7 +22,6 @@
 import {
   type Block,
   blockFromPages,
-  type ColumnType,
   type CoordinateDimensions,
   DEFAULT_TARGET_BYTES,
   pageSizesOf,
@@ -30,7 +29,7 @@ import {
   type Value,
   writePage,
 } from '@sakuzu/tabane';
-import { blockRowOfRecord, NEUTRAL_STEM, NEUTRAL_WRITER } from './block-rows.js';
+import { blockRowOfRecord, columnTypesOf, NEUTRAL_STEM, NEUTRAL_WRITER } from './block-rows.js';
 import { TsuzuriError } from './errors.js';
 import { recordId } from './ids.js';
 import { fieldSchemaOf, type KindSchema, type Schema } from './schema.js';
@@ -70,16 +69,6 @@ export interface ImportBlockRow {
   readonly values: Readonly<Record<string, unknown>>;
   /** The axes of the points of its shape (undefined for a row of no shape) */
   readonly dimensions?: CoordinateDimensions;
-}
-
-/** The columns of the rows of a kind: its columns, and the `others` column of its shape */
-function columnsOf(k: KindSchema): Record<string, ColumnType> {
-  const out: Record<string, ColumnType> = {};
-  for (const [name, c] of Object.entries(k.columns ?? {})) {
-    out[name] = c.type;
-    if (c.others !== undefined) out[c.others] = 'value';
-  }
-  return out;
 }
 
 /** A record of `kind` holding `fields`, its shape fields as shapes, to be written as a row */
@@ -211,7 +200,7 @@ export function writeImportBlockRows(
   checkSizes(sizes);
   if (rows.length === 0) return [];
   const k = getOwn(schema.kinds, kind) as KindSchema;
-  const columns = columnsOf(k);
+  const columns = columnTypesOf(k);
   const pageSizes = pageSizesOf(
     rows.map((r, i) => ({
       id: recordId(NEUTRAL_WRITER, i + 1),

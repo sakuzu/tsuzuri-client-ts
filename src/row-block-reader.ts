@@ -73,10 +73,22 @@ function shapeOfRow(column: ShapeColumn, row: number): Shape | undefined {
   };
 }
 
-/** The values of a row by the names of their columns */
-function valuesOfRow(rowBlock: Page, row: number): Record<string, unknown> {
+/**
+ * The columns to read of a row by their names, each whole (null) or, for a `struct` column, the one
+ * key named: the others are not read
+ */
+export type ColumnSelection = ReadonlyMap<string, string | null>;
+
+/** The values of a row by the names of their columns, of the columns selected (every one if none is) */
+function valuesOfRow(
+  rowBlock: Page,
+  row: number,
+  selection?: ColumnSelection,
+): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   for (const column of rowBlock.columns) {
+    const only = selection ? selection.get(column.name) : null;
+    if (only === undefined) continue;
     switch (column.type) {
       case 'shape': {
         const shape = shapeOfRow(column, row);
@@ -101,6 +113,7 @@ function valuesOfRow(rowBlock: Page, row: number): Record<string, unknown> {
       case 'struct': {
         let object: Record<string, unknown> | null = null;
         for (let k = 0; k < column.keys.length; k++) {
+          if (only !== null && column.keys[k] !== only) continue;
           const v = readValue(column.columns[k] as (typeof column.columns)[number], row);
           if (v === undefined) continue;
           object ??= {};
@@ -218,8 +231,17 @@ export class RowBlockReader {
     return (created[runOf(this.#created, i)] as (typeof created)[number])[0];
   }
 
-  /** Row `i`, as `readRows` gives it: a new object at each call */
-  row(i: number): Row {
+  /** The values of row `i`, of the columns selected only */
+  values(i: number, selection: ColumnSelection): Record<string, unknown> {
+    return valuesOfRow(this.#rowBlock, i, selection);
+  }
+
+  /**
+   * Row `i`, as `readRows` gives it: a new object at each call
+   *
+   * @param selection - The columns to read (every one when omitted)
+   */
+  row(i: number, selection?: ColumnSelection): Row {
     const rowBlock = this.#rowBlock;
     const at = runOf(this.#places, i);
     const place = rowBlock.places[at] as Place;
@@ -234,7 +256,7 @@ export class RowBlockReader {
       ...(readFlag(rowBlock.deleted, i) && { deleted: true }),
       ...(created && { created }),
       ...(revisions && { revisions }),
-      values: valuesOfRow(rowBlock, i),
+      values: valuesOfRow(rowBlock, i, selection),
     };
   }
 }

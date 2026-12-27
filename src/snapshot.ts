@@ -24,45 +24,31 @@
  */
 
 import {
-  type CoordinateDimensions,
   encodeCanonicalValue,
   type ManifestEntry,
   type Page,
-  readFlag,
   readManifest,
   type Value,
   type ValueObject,
 } from '@sakuzu/tabane';
-import { type BlockRowPlace, dimensionsOfPage, recordOfBlockRow } from './block-rows.js';
+import { type AttachRun, type AttachRuns, attachRunsOf } from './attach-runs.js';
 import { TsuzuriError } from './errors.js';
 import { parseRecordId, recordId } from './ids.js';
 import type { RecordRun } from './record-sets.js';
-import { RowBlockReader } from './row-block-reader.js';
+import { RowBlockRows } from './row-block-rows.js';
 import type { Schema } from './schema.js';
 import { sha256 } from './sha256.js';
 import {
-  type AttachRun,
-  type AttachRuns,
-  attachRunsOf,
   checkEachRowOnce,
   checkSharedKinds,
   ImportPages,
-  lastAttachAt,
   type SharedAttach,
   SharedAttachRows,
   type SharedRows,
   sharedAttachesOf,
   sharedRowsOf,
 } from './shared-rows.js';
-import type {
-  BlockState,
-  DocumentRecord,
-  MemoryRulesState,
-  ParentRun,
-  RecordHead,
-  RulesState,
-  SnapshotRows,
-} from './store.js';
+import type { BlockState, MemoryRulesState, RulesState, SnapshotRows } from './store.js';
 import { readStoreBlock, readStoreFile } from './store-files.js';
 import {
   type BlockSummary,
@@ -210,68 +196,6 @@ export function snapshotState(snapshot: Snapshot, schema: Schema): MemoryRulesSt
 /** The attaches of a state */
 function* attachesOf(state: RulesState): Iterable<AttachRun> {
   for (const name of state.listBlockNames()) yield state.getBlock(name) as BlockState;
-}
-
-/** The name of the attach a row is a row of (null for none): attaches never share an id */
-function blockOfRow(attaches: AttachRuns, id: string): string | null {
-  const p = parseRecordId(id);
-  const list = p && attaches.get(p.writer);
-  if (!p || !list) return null;
-  const b = list[lastAttachAt(list, p.number)];
-  return b && p.number < b.first + b.count ? b.name : null;
-}
-
-/** The parent a row block writes (the empty string for none), as a record has it */
-function parentOf(parent: string): string | null {
-  return parent === '' ? null : parent;
-}
-
-/** The rows of a row block of a snapshot, in the columns of the row block */
-class RowBlockRows implements SnapshotRows {
-  readonly parents: readonly ParentRun[];
-  readonly count: number;
-  readonly runs: readonly RecordRun[];
-  readonly #rowBlock: Page;
-  readonly #reader: RowBlockReader;
-  readonly #schema: Schema;
-  readonly #kind: string;
-  readonly #dimensions: CoordinateDimensions | undefined;
-  readonly #attaches: AttachRuns;
-
-  constructor(rowBlock: Page, schema: Schema, kind: string, attaches: AttachRuns) {
-    this.#rowBlock = rowBlock;
-    this.#reader = new RowBlockReader(rowBlock);
-    this.#schema = schema;
-    this.#kind = kind;
-    this.#dimensions = dimensionsOfPage(rowBlock);
-    this.#attaches = attaches;
-    this.parents = rowBlock.places.map((p) => ({ parent: parentOf(p.parent), count: p.rows }));
-    this.count = rowBlock.length;
-    this.runs = rowBlock.ids.map(([writer, first, count]) => ({ writer, first, count }));
-  }
-
-  getHead(i: number): RecordHead {
-    return {
-      kind: this.#kind,
-      parent: parentOf(this.#reader.parent(i)),
-      deleted: readFlag(this.#rowBlock.deleted, i),
-      block: blockOfRow(this.#attaches, this.#reader.id(i)),
-      hasShape: (field) => this.getRecord(i).shapes.has(field),
-    };
-  }
-
-  getRecord(i: number): DocumentRecord {
-    const row = { ...this.#reader.row(i), dimensions: this.#dimensions };
-    const at: BlockRowPlace = {
-      id: null,
-      parent: parentOf(row.parent as string),
-      key: row.key as string,
-      writer: '',
-      added: { serial: 0, writer: '', batchNumber: 0 },
-      block: blockOfRow(this.#attaches, row.id),
-    };
-    return recordOfBlockRow(this.#schema, this.#kind, row, at);
-  }
 }
 
 /** The blocks of the attaches of each state the rows of a snapshot are read into */

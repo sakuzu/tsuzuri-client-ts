@@ -88,7 +88,6 @@ import {
   type Revision,
   type Shape,
   type ShapeElement,
-  shapeValue,
 } from './shape.js';
 import {
   AttachedRows,
@@ -106,6 +105,7 @@ import {
   type RecordHead,
   type RulesState,
   revisionOf,
+  valueOfField,
 } from './store.js';
 import { loadSummary, type Summary } from './summary.js';
 import {
@@ -726,8 +726,7 @@ class BatchRun {
   /** The value of a field of a record: a shape is read only of a field that merges as one */
   #valueOf(r: DocumentRecord, field: string): Value | undefined {
     if (mergeOf(this.env.schema, r.kind, field) !== 'shape') return r.fields.get(field);
-    const shape = r.shapes.get(field);
-    return shape ? shapeValue(shape) : r.fields.get(field);
+    return valueOfField(r, field);
   }
 
   #put(id: string, record: DocumentRecord | undefined): void {
