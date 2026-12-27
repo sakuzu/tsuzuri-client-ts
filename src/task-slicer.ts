@@ -20,20 +20,19 @@ export interface TaskSlicerOptions {
   getTime?(): number;
 }
 
-/** Runs a task after the task of now. One that is `idle` keeps no process of Node */
-type Post = (task: () => void, idle: boolean) => void;
+/** Runs a task after the task of now */
+type Post = (task: () => void) => void;
 
 /**
  * Node takes the messages of a port one after another in one turn, those sent meanwhile too: its
  * sockets and timers would wait for all the work. What it runs with `setImmediate` they do not
  */
 function postOfNode(): Post | null {
-  const node = globalThis as { setImmediate?(task: () => void): { unref?(): void } | undefined };
+  const node = globalThis as { setImmediate?(task: () => void): unknown };
   if (!node.setImmediate) return null;
   // Read at each call: a test may have put a clock of its own in place of it
-  return (task, idle) => {
-    const immediate = node.setImmediate?.(task);
-    if (idle) immediate?.unref?.();
+  return (task) => {
+    node.setImmediate?.(task);
   };
 }
 
@@ -73,13 +72,14 @@ export class TaskSlicer {
     const now = this.#getTime();
     if (this.#since !== null) return now - this.#since >= this.#sliceMs;
     this.#since = now;
-    this.#send(() => {}, true);
+    // Not one Node may leave unrun (`unref`): the next task would be given the time of this one
+    this.#send(() => {});
     return false;
   }
 
   /** Runs a task after the task of now, which is given its own time */
   post(task: () => void): void {
-    this.#send(task, false);
+    this.#send(task);
   }
 
   /** Waits for another task when the task of now used its time */
@@ -87,12 +87,12 @@ export class TaskSlicer {
     if (this.isOver) await new Promise<void>((resolve) => this.post(resolve));
   }
 
-  #send(task: () => void, idle: boolean): void {
+  #send(task: () => void): void {
     this.#later ??= postOfNode() ?? postOfPage();
     this.#later(() => {
       this.#since = null;
       task();
-    }, idle);
+    });
   }
 }
 

@@ -101,7 +101,6 @@ async function handClient(slicer: TaskSlicer) {
   };
   batches([{ type: 'create', id: L1, kind: 'layer', place: { parent: null, key: 'V' } }]);
   let made = 0;
-  /** Operations that make `count` figures */
   /** Tells the client that a batch of it was accepted */
   const accept = (batch: Batch) => {
     serial++;
@@ -113,6 +112,7 @@ async function handClient(slicer: TaskSlicer) {
       serial,
     });
   };
+  /** Operations that make `count` figures */
   const figures = (count: number) =>
     Array.from({ length: count }, () => figure(rid(S, ++made + 10), L1, `V${made}1`));
   return {
@@ -122,6 +122,7 @@ async function handClient(slicer: TaskSlicer) {
     timers,
     batches,
     accept,
+    log,
     welcome,
     figures,
     confirmed: () => replica.confirmed as MemoryRulesState,
@@ -239,6 +240,183 @@ describe('a batch accepted that waits for another task', () => {
       }
     });
   }
+});
+
+describe('a batch whose serial was told, once the writer id changes', () => {
+  const inUse = { type: 'closing', reason: 'writerInUse', retryable: true };
+  type Client = Awaited<ReturnType<typeof handClient>>;
+  /** A client of a figure accepted after eight batches: it did not reach it in the task of now */
+  const waiting = async (): Promise<Client> => {
+    const c = await handClient(slicerOf(5));
+    await idle();
+    c.replica.write([figure(rid(A, 1), L1, 'W')]);
+    c.connection.sendWaiting();
+    c.batches(...Array.from({ length: 8 }, () => c.figures(1)));
+    c.accept(c.replica.waiting[0] as Batch);
+    expect(c.replica.confirmed.serial).toBeLessThan(9);
+    expect(c.replica.waiting).toHaveLength(1);
+    return c;
+  };
+  /** The state a snapshot of the batches of a log gives */
+  const openedFrom = (log: readonly SequencedBatch[]) => {
+    const other = new Replica({ schema: DRAWING, writer: B });
+    for (const b of log) other.receive(b);
+    return other.confirmed;
+  };
+  /** Runs the timer that connects again */
+  const again = (c: Client) =>
+    c.timers
+      .filter((t) => t.ms !== 1000)
+      .at(-1)
+      ?.task();
+  /** The figure is in the document once, under the id it had, and nothing waits */
+  const once = async (c: Client, opened: number) => {
+    expect(c.replica.writer).not.toBe(A);
+    await c.welcome(opened);
+    await until(() => c.connection.status === 'online');
+    expect(c.replica.waiting).toEqual([]);
+    const own = [...c.replica.shown.listRecordIds()].filter((id) => !id.startsWith(S));
+    expect(own.filter((id) => id !== L1)).toEqual([rid(A, 1)]);
+    expect(c.transport.sent.filter((m) => m.type === 'batch')).toHaveLength(1);
+    c.connection.close();
+  };
+
+  it('is there once when a listener told of the closing closes the connection', async () => {
+    const c = await waiting();
+    c.connection.onClosing(() => c.connection.close());
+    c.transport.tell(inUse);
+    expect(c.connection.status).toBe('closed');
+    c.connection.connect();
+    await once(c, 2);
+  });
+
+  it('is there once when the connection ended before, and the next one is closed', async () => {
+    const c = await waiting();
+    c.transport.listener?.onClose(1006, '');
+    again(c);
+    await until(() => c.transport.opened === 2);
+    c.transport.listener?.onOpen();
+    c.transport.tell(inUse);
+    c.transport.listener?.onClose(1000, '');
+    again(c);
+    await once(c, 3);
+  });
+
+  it('is there once when a refusal ended the connection before', async () => {
+    const c = await waiting();
+    c.transport.tell({
+      type: 'refused',
+      writer: A,
+      batchNumber: 1,
+      retryable: false,
+      reason: 'writerInUse',
+    });
+    expect(c.replica.writer).toBe(A);
+    again(c);
+    await until(() => c.transport.opened === 2);
+    c.transport.listener?.onOpen();
+    c.transport.tell(inUse);
+    c.transport.listener?.onClose(1000, '');
+    again(c);
+    await once(c, 3);
+  });
+
+  it('has its turn on the connection still open, which tells no stop', async () => {
+    const c = await waiting();
+    const stalls: unknown[] = [];
+    c.connection.subscribeStall((stall) => stalls.push(stall));
+    c.transport.tell(inUse);
+    await until(() => c.replica.confirmed.serial === 10);
+    expect(stalls).toEqual([]);
+    expect(c.replica.waiting).toEqual([]);
+    expect(c.replica.confirmed.getRecord(rid(A, 1))?.deleted).toBe(false);
+    c.connection.close();
+  });
+
+  it('is made again when the sequencer lost it since', async () => {
+    const c = await waiting();
+    c.transport.listener?.onClose(1006, '');
+    again(c);
+    await until(() => c.transport.opened === 2);
+    c.transport.listener?.onOpen();
+    c.transport.tell({
+      type: 'welcome',
+      protocol: 'tsuzuri/1.0',
+      serial: 9,
+      snapshot: null,
+      capabilities: [],
+      limits: {},
+      durable: false,
+      readOnly: false,
+    });
+    c.transport.tell(inUse);
+    expect(c.replica.waiting.map((b) => b.writer)).toEqual([c.replica.writer]);
+    expect(c.replica.writer).not.toBe(A);
+    c.connection.close();
+  });
+
+  it('is made again when the sequencer holds another batch of its number', async () => {
+    const other: SequencedBatch = {
+      writer: A,
+      batchNumber: 1,
+      seen: 0,
+      purpose: 'edit',
+      operations: [figure(rid(A, 1), L1, 'Z')],
+      serial: 10,
+    };
+    // Told of another batch in place of its own, before it applies it
+    const c = await handClient(slicerOf(5));
+    await idle();
+    c.replica.write([figure(rid(A, 1), L1, 'W')]);
+    c.connection.sendWaiting();
+    c.batches(...Array.from({ length: 8 }, () => c.figures(1)));
+    c.transport.tell({ type: 'batches', batches: [other] });
+    expect(c.replica.confirmed.serial).toBeLessThan(9);
+    c.transport.tell(inUse);
+    expect(c.replica.waiting.map((b) => b.writer)).toEqual([c.replica.writer]);
+    c.connection.close();
+
+    // Refused as a collision by a sequencer that lost the batch it accepted, once the replica
+    // opened from a snapshot that holds the other
+    const d = await waiting();
+    d.log[9] = other;
+    d.connection.close();
+    d.replica.reset(openedFrom(d.log));
+    d.connection.connect();
+    await d.welcome(2);
+    await until(() => d.connection.status === 'online');
+    expect(d.replica.waiting).toHaveLength(1);
+    d.transport.tell({
+      type: 'refused',
+      writer: A,
+      batchNumber: 1,
+      retryable: false,
+      reason: 'collision',
+    });
+    expect(d.replica.waiting.map((b) => b.writer)).toEqual([d.replica.writer]);
+    expect(d.replica.writer).not.toBe(A);
+    d.connection.close();
+  });
+
+  it('waits no more when the confirmed state holds it, and the listeners are told', async () => {
+    const c = await waiting();
+    const told: Batch[] = [];
+    c.connection.onAlreadyConfirmed(({ batch }) => told.push(batch));
+    c.connection.close();
+    const [batch] = c.replica.waiting;
+    // The replica is opened from a snapshot that holds the batch while no connection is open
+    c.replica.reset(openedFrom(c.log));
+    expect(c.replica.waiting).toEqual([batch]);
+    c.connection.connect();
+    await until(() => c.transport.opened === 2);
+    c.transport.listener?.onOpen();
+    c.transport.tell(inUse);
+    expect(told).toEqual([batch]);
+    expect(c.replica.waiting).toEqual([]);
+    c.transport.listener?.onClose(1000, '');
+    again(c);
+    await once(c, 3);
+  });
 });
 
 describe('a batch refused as its writer id is in use', () => {

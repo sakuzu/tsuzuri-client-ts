@@ -1198,19 +1198,20 @@ export class MemoryRulesState implements RulesState {
 
   /**
    * Makes a record that cannot be a row an object that holds all it has. It may be written over a row
-   * it reads the rest from, or be a row that is to leave its page: it would keep the page
+   * it reads the rest from, or be a row that is to leave its page: it would keep the page. Returns
+   * the number of the elements of the shapes copied
    */
-  #cutLoose(id: string): void {
+  #cutLoose(id: string): number {
     const old = this.#records.get(id);
-    if (old && !(old instanceof RecordOver)) return;
+    if (old && !(old instanceof RecordOver)) return 0;
     const record = old ?? this.#snapshotRows.record(id);
-    if (!record) return;
+    if (!record) return 0;
     let own: DocumentRecord;
     try {
       own = cloneRecord(record);
     } catch (error) {
       // A row that cannot be read stays where it is: who reads it is told
-      if (error instanceof TsuzuriError) return;
+      if (error instanceof TsuzuriError) return 0;
       throw error;
     }
     if (!old) {
@@ -1218,6 +1219,9 @@ export class MemoryRulesState implements RulesState {
       this.#children.add(id, own.place);
     }
     this.#records.set(id, own);
+    let copied = 0;
+    for (const shape of own.shapes.values()) copied += shape.index.size;
+    return copied;
   }
 
   get unfoldedCount(): number {

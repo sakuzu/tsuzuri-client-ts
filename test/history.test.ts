@@ -462,6 +462,63 @@ describe('a new writer id', () => {
     ]);
   });
 
+  describe('with batches the sequencer accepted before, not applied yet', () => {
+    const D = '1DDDDDDDDDDDD';
+    const f = recordId(A, 1);
+    const g = recordId(A, 2);
+    /** The client B under the writer id D, its batches of B kept with the serials given */
+    const change = (b: MemoryClient, serials: readonly number[]) => {
+      for (const [i, serial] of serials.entries()) b.replica.accept(i + 1, serial);
+      const made = b.replica.changeWriter(D, { reason: 'writerInUse' });
+      b.history.changeWriter(made);
+      return made.batches.map((batch) => batch.batchNumber);
+    };
+
+    it('takes back the batch made again under the number of one of them, then that one', () => {
+      const { clients } = setup(A, B);
+      const [a, b] = clients as [MemoryClient, MemoryClient];
+      a.edit([{ type: 'set', id: L1, field: 'name', value: 'n' }]);
+      a.send();
+      b.edit([figure(recordId(B, 1), L1, 'V')]);
+      b.send();
+      b.edit([figure(recordId(B, 2), L1, 'W')]);
+      expect(change(b, [3])).toEqual([1]);
+      syncClients(a, b);
+      const shown = () => [live(b, recordId(B, 1)), live(b, recordId(D, 1))];
+      expect(shown()).toEqual([true, true]);
+      expect(b.history.undo()).toBeTypeOf('number');
+      expect(shown()).toEqual([true, false]);
+      expect(b.history.undo()).toBeTypeOf('number');
+      expect(shown()).toEqual([false, false]);
+      syncClients(a, b);
+      expect(shown()).toEqual([false, false]);
+    });
+
+    it('takes the marks of an undo from the batch of its writer id', () => {
+      const { clients } = setup(A, B);
+      const [a, b] = clients as [MemoryClient, MemoryClient];
+      a.history.write([figure(f, L1, 'V'), figure(g, L1, 'W')], 'edit');
+      syncClients(a, b);
+      a.edit([{ type: 'delete', id: g }]);
+      a.send();
+      b.edit([{ type: 'delete', id: g }]);
+      b.send();
+      expect(b.history.undo()).toBeTypeOf('number');
+      b.send();
+      // These were sent, and did not come to the sequencer
+      b.edit([{ type: 'set', id: f, field: 'p.n', value: 1 }]);
+      b.replica.takeOutgoing();
+      expect(b.history.undo()).toBeTypeOf('number');
+      expect(change(b, [4, 5])).toEqual([1, 2]);
+      syncClients(a, b);
+      // The delete of A came first: the undo accepted before did not hold, and the other one did
+      expect(live(b, g)).toBe(false);
+      expect(b.getShownValue(f, 'p.n')).toBeUndefined();
+      expect(b.history.redo()).toBeTypeOf('number');
+      expect(b.getShownValue(f, 'p.n')).toBe(1);
+    });
+  });
+
   it('after collision, the batches name no writer before, and the history is empty', () => {
     const { clients } = setup(A);
     const a = clients[0] as MemoryClient;

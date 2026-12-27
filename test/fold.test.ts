@@ -686,6 +686,91 @@ describe('the folding of records', () => {
     expect(state.columnRowCount).toBe(30);
   });
 
+  /** Writes a text of records character by character, as no row can hold */
+  function type(state: MemoryRulesState, ids: readonly string[]): void {
+    write(
+      state,
+      ids.map((id, k) => ({
+        type: 'textInsert',
+        id,
+        field: 'note',
+        character: elementId(A, batchNumber + 1, k),
+        text: 'x',
+      })),
+    );
+  }
+
+  it('looks at no more records at a time than a page has rows, those that are no rows included', () => {
+    const state = document();
+    const ids = fill(state, 2000);
+    foldAll(state, SCHEMA);
+    type(state, ids);
+    const before = digestOf(state);
+    let calls = 0;
+    for (let more = true; more; calls++) {
+      const waiting = state.unfoldedCount;
+      more = state.foldRecords(SCHEMA);
+      expect(waiting - state.unfoldedCount).toBeLessThanOrEqual(512);
+    }
+    expect(calls).toBeGreaterThanOrEqual(4);
+    expect(state.unfoldedCount).toBe(0);
+    expect(state.columnRowCount).toBe(0);
+    expect(digestOf(state)).toBe(before);
+  });
+
+  it('copies no more points at a time than a page has, of the records that are no rows', () => {
+    const state = document();
+    const ids = Array.from({ length: 30 }, (_, i) => recordId(A, i + 1));
+    write(
+      state,
+      ids.map((id, i) => ({
+        type: 'create',
+        id,
+        kind: 'figure',
+        place: { parent: LAYERS[0] as string, key: `V${i + 10}1` },
+        fields: {
+          geometry: {
+            type: 'LineString',
+            coordinates: Array.from({ length: 3000 }, (_, k) => [k, k]),
+          },
+        },
+      })),
+    );
+    foldAll(state, SCHEMA);
+    type(state, ids);
+    expect(state.foldRecords(SCHEMA)).toBe(true);
+    // The last of them reaches the limit
+    expect(state.unfoldedCount).toBe(30 - 14);
+    foldAll(state, SCHEMA);
+    expect(state.unfoldedCount).toBe(0);
+  });
+
+  it('keeps a row of an opaque id among the children of its parent as it leaves its page', () => {
+    const state = document();
+    const parent = LAYERS[0] as string;
+    const ids = ['settings', recordId(B, 1), recordId(B, 2)];
+    const page = readPage(
+      writePage({
+        place: { parent, stem: 'V', first: 1 },
+        columns: { properties: 'struct' },
+        rows: ids.map((id, i) => ({ id, values: { properties: { n: i } } })),
+      }),
+    );
+    state.putSnapshotRows(new RowBlockRows(page, SCHEMA, 'figure', new Map()));
+    expect([...state.listChildIds(parent)].sort()).toEqual([...ids].sort());
+    // Most of its rows are written over: the row left is to be moved, and can be in no page
+    write(
+      state,
+      ids.slice(1).map((id) => ({ type: 'set', id, field: 'p.n', value: 9 })),
+    );
+    const before = digestOf(state);
+    foldAll(state, SCHEMA);
+    expect(state.columnRowCount).toBeLessThan(3);
+    expect([...state.listChildIds(parent)].sort()).toEqual([...ids].sort());
+    expect(state.getRecord('settings')?.fields.get('p.n')).toBe(0);
+    expect(digestOf(state)).toBe(before);
+  });
+
   it('tells a shape its column cannot hold in the head of a row', () => {
     const state = document();
     const [id, other] = fill(state, 5) as [string, string];

@@ -8,8 +8,8 @@
  *
  * A record is folded when it can be a row of a snapshot (`snapshotRow`): of a bulk kind with
  * columns, placed, of an id of the current form, no text of it holding the table of its characters.
- * The others are objects, cut loose from the page of the row they were. A state folds one page at a time, when it is told to: who tells it keeps
- * the time between the pages.
+ * The others are objects, cut loose from the page of the row they were. A state folds one page at a
+ * time, when it is told to: who tells it keeps the time between the pages.
  */
 
 import { type Page, type Row, readPage, writePage } from '@sakuzu/tabane';
@@ -45,8 +45,11 @@ export interface FoldState {
   leaveSparse(count: number): string[];
   /** The ids of the rows of the small pages of a kind, each given once */
   leaveSmall(kind: string): string[];
-  /** Makes a record that cannot be folded an object that holds no page */
-  cutLoose(id: string): void;
+  /**
+   * Makes a record that cannot be folded an object that holds no page: the number of the elements
+   * of its shapes that were copied
+   */
+  cutLoose(id: string): number;
 }
 
 /** Records folded into a page */
@@ -100,14 +103,20 @@ export class RecordFolder {
     return this.#waiting.size > 0 || this.#next < this.#sorted.length || state.hasSparse;
   }
 
-  /** Folds the next records: the pages made of them (more than one only when one cannot be made) */
+  /**
+   * Folds the next records: the pages made of them (more than one only when one cannot be made). It
+   * looks at no more records than a page has rows, those that cannot be folded included
+   */
   fold(schema: Schema, state: FoldState): FoldedPage[] {
     this.#schema = schema;
     if (this.#next >= this.#sorted.length) this.#sort(schema, state);
     const rows: FoldedRow[] = [];
     let kind: string | null = null;
     let points = 0;
-    for (; this.#next < this.#sorted.length && rows.length < PAGE_ROWS; this.#next++) {
+    /** The elements copied of the records that cannot be folded */
+    let copied = 0;
+    const end = Math.min(this.#sorted.length, this.#next + PAGE_ROWS);
+    for (; this.#next < end && copied < PAGE_POINTS; this.#next++) {
       const id = this.#sorted[this.#next] as string;
       // One written since it was sorted waits still, and one taken away is nowhere
       if (!this.#waiting.has(id) && !state.isRow(id)) continue;
@@ -116,7 +125,7 @@ export class RecordFolder {
       if (record.kind !== kind) break;
       const row = rowOf(schema, state, record);
       if (!row) {
-        this.#leaveOut(id, state);
+        copied += this.#leaveOut(id, state);
         continue;
       }
       if (rows.length > 0 && points + row.points > PAGE_POINTS) break;
@@ -169,9 +178,9 @@ export class RecordFolder {
   }
 
   /** A record that cannot be a row waits no more, until it is written again */
-  #leaveOut(id: string, state: FoldState): void {
+  #leaveOut(id: string, state: FoldState): number {
     this.#waiting.delete(id);
-    state.cutLoose(id);
+    return state.cutLoose(id);
   }
 
   /** Sorts the next of the records that wait, with the rows to be moved */
@@ -180,14 +189,14 @@ export class RecordFolder {
     const kinds = new Set<string>();
     const add = (id: string) => {
       const record = state.getRecord(id);
-      if (!record?.place || !hasRows(schema, record.kind)) {
-        if (record) this.#leaveOut(id, state);
-        else this.#waiting.delete(id);
+      // One of a kind with no rows was never a row: it holds no page
+      if (!record || !hasRows(schema, record.kind)) {
+        this.#waiting.delete(id);
         return;
       }
       kinds.add(record.kind);
-      const { parent, key } = record.place;
-      list.push({ id, kind: record.kind, parent: parent ?? '', key });
+      const { place } = record;
+      list.push({ id, kind: record.kind, parent: place?.parent ?? '', key: place?.key ?? '' });
     };
     for (const id of this.#waiting) {
       if (list.length >= SORTED) break;

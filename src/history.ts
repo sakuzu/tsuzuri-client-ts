@@ -720,8 +720,8 @@ export interface UndoHistoryOptions {
 export class UndoHistory {
   readonly #undo: Step[] = [];
   readonly #redo: Step[] = [];
-  /** The undos and redos that wait for their serials, by the number of their batch */
-  readonly #actions = new Map<number, Action>();
+  /** The undos and redos that wait for their serials, by the writer and the number of their batch */
+  readonly #actions = new Map<string, Action>();
   /** The batches the last write off the history made ({@link write}), while it is the last write */
   #lastWrite: readonly number[] | null = null;
   /**
@@ -1099,12 +1099,13 @@ export class UndoHistory {
   #dropLast(step: Step, direction: 'undo' | 'redo'): boolean {
     const last = this.replica.waiting.at(-1);
     if (!last || !this.replica.isUnsent(last.batchNumber)) return false;
-    const action = this.#actions.get(last.batchNumber);
+    const key = batchKey(last.writer, last.batchNumber);
+    const action = this.#actions.get(key);
     if (action) {
       // An undo or a redo split into batches is taken back by a redo or an undo, not dropped
       if (action.step !== step || action.direction === direction || !action.alone) return false;
       if (!this.replica.dropUnsent(last.batchNumber)) return false;
-      this.#actions.delete(last.batchNumber);
+      this.#actions.delete(key);
       for (const [key, m] of action.before) putBackMarks(step, key, null, m, last.batchNumber);
       return true;
     }
@@ -1270,7 +1271,7 @@ export class UndoHistory {
           }
         }
       }
-      this.#actions.set(batch, {
+      this.#actions.set(batchKey(writer, batch), {
         step,
         direction,
         written: written.slice(from, at),
@@ -1329,26 +1330,29 @@ export class UndoHistory {
       this.#sameFrom = this.replica.nextBatchNumber;
     }
     const asShown = r.own && r.applied.operations.every((o) => o.status === 'applied');
-    const madeOver = r.own && r.batch.batchNumber >= this.#sameFrom;
+    // A batch accepted before the writer id changed keeps the writer id and the number it had: one
+    // of the batches made again has the same number
+    const { writer, batchNumber: n } = r.batch;
+    const madeOver = r.own && writer === this.replica.writer && n >= this.#sameFrom;
     if (!asShown || r.applied.skipped) this.#sameFrom = this.replica.nextBatchNumber;
     if (!r.own) {
       const whole = (op: Operation) => op.type === 'replace' || op.type === 'migrate';
       if (!r.applied.skipped && r.batch.operations.some(whole)) this.clear();
       return;
     }
-    const n = r.batch.batchNumber;
-    const action = this.#actions.get(n);
+    const key = batchKey(writer, n);
+    const action = this.#actions.get(key);
     if (action) {
-      this.#actions.delete(n);
+      this.#actions.delete(key);
       this.#takeMarks(action, n, r.applied);
       return;
     }
     if (r.applied.skipped) {
-      this.forgetBatch(n);
+      this.#forgetBatch(writer, n);
       return;
     }
     // The previous values of the step, read from the confirmed state before its batch
-    const step = this.#stepOf(n);
+    const step = this.#stepOf(writer, n);
     const part = step?.parts.find((p) => p.batch === n);
     if (!step || !part) return;
     part.serial = r.applied.serial;
@@ -1438,14 +1442,18 @@ export class UndoHistory {
    * again; an undo or a redo of it leaves the marks of its step as they were before it
    */
   forgetBatch(batchNumber: number): void {
+    this.#forgetBatch(this.replica.writer, batchNumber);
+  }
+
+  #forgetBatch(writer: string, batchNumber: number): void {
     this.#sameFrom = this.replica.nextBatchNumber;
-    const action = this.#actions.get(batchNumber);
+    const batch = batchKey(writer, batchNumber);
+    const action = this.#actions.get(batch);
     if (action) {
-      this.#actions.delete(batchNumber);
+      this.#actions.delete(batch);
       for (const [key, m] of action.before) putBackMarks(action.step, key, null, m, batchNumber);
       return;
     }
-    const writer = this.replica.writer;
     const drop = (s: Step) => s.writer === writer && s.parts.some((p) => p.batch === batchNumber);
     this.#removed([...remove(this.#undo, drop), ...remove(this.#redo, drop)]);
   }
@@ -1557,9 +1565,14 @@ export class UndoHistory {
     follow(this.#redo);
     const actions = [...this.#actions];
     this.#actions.clear();
-    for (const [n, a] of actions) {
-      const to = change.renumbered.get(n);
-      if (to !== undefined) this.#actions.set(to, a);
+    const failed = new Set(
+      change.failed.map((f) => batchKey(change.previous, f.batch.batchNumber)),
+    );
+    for (const [key, a] of actions) {
+      const to = batches.get(key);
+      // That of a batch the sequencer accepted already waits for it still
+      if (to) this.#actions.set(batchKey(to.writer, to.batchNumber), a);
+      else if (!failed.has(key)) this.#actions.set(key, a);
     }
     this.#removed(removed);
     for (const [from, tag] of cut) this.#events?.split?.(from, tag);
@@ -1717,8 +1730,7 @@ export class UndoHistory {
     this.#keepLimits();
   }
 
-  #stepOf(batch: number): Step | undefined {
-    const writer = this.replica.writer;
+  #stepOf(writer: string, batch: number): Step | undefined {
     const has = (s: Step) => s.writer === writer && s.parts.some((p) => p.batch === batch);
     return this.#undo.find(has) ?? this.#redo.find(has);
   }
