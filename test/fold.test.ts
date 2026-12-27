@@ -7,20 +7,48 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { type Value, valueFromJSON } from '@sakuzu/tabane';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { readPage, type Value, valueFromJSON, writePage } from '@sakuzu/tabane';
 import { describe, expect, it, vi } from 'vitest';
 import { applyBatch } from '../src/apply.js';
 import type { Operation } from '../src/batch.js';
 import { elementId, parseElementId, recordId } from '../src/ids.js';
 import { RowBlockReader } from '../src/row-block-reader.js';
+import { RowBlockRows } from '../src/row-block-rows.js';
 import { checkSchema, ROOT as DOCUMENT_ROOT, type Schema } from '../src/schema.js';
 import { shapeValue } from '../src/shape.js';
 import { SnapshotRowsIndex } from '../src/snapshot-rows-index.js';
-import { type DocumentRecord, MemoryRulesState, orderedChildren } from '../src/store.js';
+import {
+  type DocumentRecord,
+  MemoryRulesState,
+  orderedChildren,
+  valueOfField,
+} from '../src/store.js';
 import { summarize, summaryDigest } from '../src/summary.js';
 import { A, B, ruleVectorFiles, S, vectorSchema } from './scenarios/common.js';
 import { blockRowsOf } from './support/block-rows.js';
 import { resultJson, type Vector } from './vector-runner.js';
+
+/** The rows no page can be written of, by their ids */
+const refused = vi.hoisted(() => new Set<string>());
+vi.mock('@sakuzu/tabane', async (original) => {
+  const actual = await original<typeof import('@sakuzu/tabane')>();
+  const write: typeof actual.writePage = (options) => {
+    if (options.rows.some((r) => refused.has(r.id))) throw new Error('no page');
+    return actual.writePage(options);
+  };
+  return { ...actual, writePage: write };
+});
+
+/** Collects the garbage */
+async function collect(): Promise<void> {
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc') as () => void;
+  // What a task read of a weak reference is held until the task ends
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  gc();
+}
 
 /** A random number generator of a seed (mulberry32) */
 function random(seed: number): () => number {
@@ -487,5 +515,220 @@ describe('the folding of records', () => {
     expect(state.getRecord(id)?.shapes.get('geometry')?.index.get(element)?.point).toEqual([
       50, 50,
     ]);
+  });
+
+  it('reads a field of a row whose shapes, or whose fields, were listed', () => {
+    const state = document();
+    const [id, other] = fill(state, 5) as [string, string];
+    foldAll(state, SCHEMA);
+    const record = state.getRecord(id) as DocumentRecord;
+    expect(record.shapes.size).toBe(1);
+    expect(record.fields.get('s.color')).toBe('red');
+    expect(record.fields.get('none')).toBeUndefined();
+    expect(record.getValue?.('p.n')).toBe(0);
+    // Who writes it is given the record that was read
+    write(state, [{ type: 'set', id, field: 's.color', value: 'blue' }]);
+    expect(state.getRecord(id)?.fields.get('s.color')).toBe('blue');
+    const listed = state.getRecord(other) as DocumentRecord;
+    expect([...listed.fields.keys()].sort()).toEqual(['locked', 'p.n', 's.color']);
+    expect(listed.getValue?.('geometry')).toMatchObject({ type: 'LineString' });
+    expect(listed.shapes.has('s.color')).toBe(false);
+    // The shapes it gives up are no longer its own
+    const shape = listed.shapes.get('geometry');
+    expect(listed.takeShapes?.()?.get('geometry')).not.toBe(shape);
+    expect(listed.takeShape?.('geometry')).not.toBe(shape);
+  });
+
+  it('moves the rows of a page of which most were written over, and lets go of the page', async () => {
+    const pages: WeakRef<object>[] = [];
+    const putFolded = SnapshotRowsIndex.prototype.putFolded;
+    const put = vi.spyOn(SnapshotRowsIndex.prototype, 'putFolded').mockImplementation(function (
+      this: SnapshotRowsIndex,
+      rows,
+      small,
+    ) {
+      pages.push(new WeakRef(rows));
+      putFolded.call(this, rows, small);
+    });
+    const state = document();
+    const ids = fill(state, 2048);
+    foldAll(state, SCHEMA);
+    expect(pages).toHaveLength(4);
+    const written = ids.filter((_, i) => i % 10 < 6);
+    write(
+      state,
+      written.map((id) => ({ type: 'set', id, field: 'p.n', value: -1 })),
+    );
+    const before = digestOf(state);
+    foldAll(state, SCHEMA);
+    expect(state.columnRowCount).toBe(2048);
+    // Then one row of each page is written as a text is, which no row can hold, and the others over
+    for (let round = 0; round < 3; round++) {
+      write(
+        state,
+        ids
+          .filter((_, i) => i % 512 === round)
+          .map((id, k) => ({
+            type: 'textInsert',
+            id,
+            field: 'note',
+            character: elementId(A, batchNumber + 1, k),
+            text: 'x',
+          })),
+      );
+      write(
+        state,
+        ids.map((id) => ({ type: 'set', id, field: 'p.n', value: round })),
+      );
+      foldAll(state, SCHEMA);
+      expect(state.unfoldedCount).toBe(0);
+    }
+    put.mockRestore();
+    await collect();
+    const held = pages.filter((page) => page.deref() !== undefined);
+    expect(held.length).toBeLessThanOrEqual(4);
+    expect(state.columnRowCount).toBe(2048 - 12);
+    expect(state.getRecord(ids[0] as string)?.fields.get('note')).toBe('x');
+    expect(state.getRecord(ids[0] as string)?.fields.get('p.n')).toBe(2);
+    expect(state.getRecord(ids[0] as string)?.shapes.size).toBe(1);
+    expect(digestOf(state)).not.toBe(before);
+  });
+
+  it('writes the records of each kind in pages of their own', () => {
+    const figure = SCHEMA.kinds.figure as Schema['kinds'][string];
+    const schema = checkSchema({ ...SCHEMA, kinds: { ...SCHEMA.kinds, note: figure } } as Schema);
+    const state = document();
+    const operations = Array.from(
+      { length: 60 },
+      (_, i): Operation => ({
+        type: 'create',
+        id: recordId(A, i + 1),
+        kind: i % 3 === 0 ? 'note' : 'figure',
+        place: { parent: LAYERS[0] as string, key: `V${i + 1}1` },
+        fields: { 'p.n': i },
+      }),
+    );
+    applyBatch(
+      state,
+      { writer: A, batchNumber: 1, seen: 0, purpose: 'edit', operations, serial: 2 },
+      { schema },
+    );
+    foldAll(state, schema);
+    expect(state.columnRowCount).toBe(60);
+    for (let i = 0; i < 60; i++) {
+      const record = state.getRecord(recordId(A, i + 1));
+      expect([record?.kind, record?.fields.get('p.n')]).toEqual([
+        i % 3 === 0 ? 'note' : 'figure',
+        i,
+      ]);
+    }
+  });
+
+  it('gives nothing of a record taken away, read before or sorted already', () => {
+    const state = document();
+    const ids = fill(state, 1000);
+    expect(state.foldRecords(SCHEMA)).toBe(true);
+    // In a page, and the last read
+    const [folded, waits] = [ids[0] as string, ids[900] as string];
+    expect(state.getRecord(folded)).toBeDefined();
+    state.putRecord(folded, undefined);
+    expect(state.getRecord(folded)).toBeUndefined();
+    // Sorted, for the page that comes next
+    state.putRecord(waits, undefined);
+    foldAll(state, SCHEMA);
+    expect(state.getRecord(waits)).toBeUndefined();
+    expect([...state.listRecordIds()]).toHaveLength(2 + 998);
+    expect(state.columnRowCount).toBe(512 + 487);
+  });
+
+  it('leaves a record whose attach is not that of its id an object', () => {
+    const state = document();
+    const [id] = fill(state, 3) as [string];
+    const record = state.getRecord(id) as DocumentRecord;
+    state.putRecord(id, { ...record, fields: record.fields, block: 'rows' } as DocumentRecord);
+    const given = state.getRecord(id);
+    foldAll(state, SCHEMA);
+    expect(state.columnRowCount).toBe(2);
+    expect(state.getRecord(id)).toBe(given);
+  });
+
+  it('leaves the row no page can be written of, and folds those around it', () => {
+    const state = document();
+    const ids = fill(state, 300);
+    const before = digestOf(state);
+    refused.add(ids[123] as string);
+    try {
+      foldAll(state, SCHEMA);
+    } finally {
+      refused.clear();
+    }
+    expect(state.columnRowCount).toBe(299);
+    expect(state.unfoldedCount).toBe(0);
+    expect(digestOf(state)).toBe(before);
+  });
+
+  it('puts no more than 40,000 points in a page', () => {
+    const state = document();
+    const coordinates = Array.from({ length: 3000 }, (_, i) => [i, i]);
+    write(
+      state,
+      Array.from({ length: 30 }, (_, i) => ({
+        type: 'create',
+        id: recordId(A, i + 1),
+        kind: 'figure',
+        place: { parent: LAYERS[0] as string, key: `V${i + 10}1` },
+        fields: { geometry: { type: 'LineString', coordinates } },
+      })),
+    );
+    expect(state.foldRecords(SCHEMA)).toBe(true);
+    expect(state.columnRowCount).toBe(13);
+    foldAll(state, SCHEMA);
+    expect(state.columnRowCount).toBe(30);
+  });
+
+  it('tells a shape its column cannot hold in the head of a row', () => {
+    const state = document();
+    const [id, other] = fill(state, 5) as [string, string];
+    const mixed = { type: 'Mixed', coordinates: [[0, 0], [[1, 1]]] } as Value;
+    write(state, [
+      { type: 'set', id, field: 'geometry', value: mixed },
+      { type: 'set', id: other, field: 'geometry' },
+    ]);
+    foldAll(state, SCHEMA);
+    expect(state.columnRowCount).toBe(5);
+    expect(state.getRecordHead(id)?.hasShape('geometry')).toBe(true);
+    expect(state.getRecordHead(id)?.hasShape('p.n')).toBe(false);
+    expect(state.getRecordHead(other)?.hasShape('geometry')).toBe(false);
+    expect(valueOfField(state.getRecord(id) as DocumentRecord, 'geometry')).toEqual(mixed);
+  });
+});
+
+describe('the rows of a page', () => {
+  /** The rows of a page of one row, of the columns given */
+  function rowsOf(columns: Record<string, 'value' | 'struct'>, values: Record<string, Value>) {
+    const page = readPage(
+      writePage({
+        place: { parent: LAYERS[0] as string, stem: 'V', first: 1 },
+        columns,
+        rows: [{ id: recordId(A, 1), values }],
+      }),
+    );
+    return new RowBlockRows(page, SCHEMA, 'figure', new Map());
+  }
+
+  it('refuse a value of a column the kind does not have, at each read', () => {
+    const rows = rowsOf({ extra: 'value' }, { extra: 1 });
+    for (let n = 0; n < 2; n++) expect(() => rows.getRecord(0)).toThrow('no column extra');
+  });
+
+  it('refuse a value that is not one of its column, at each read of the record', () => {
+    // An object of the names of the fields is what a column of a prefix holds
+    const state = document();
+    state.putSnapshotRows(rowsOf({ style: 'value' }, { style: [1] }));
+    const id = recordId(A, 1);
+    for (let n = 0; n < 3; n++) {
+      expect(() => [...(state.getRecord(id) as DocumentRecord).fields]).toThrow('style');
+      expect(() => state.getRecord(id)?.fields.get('s.color')).toThrow('style');
+    }
   });
 });

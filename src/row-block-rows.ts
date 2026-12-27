@@ -20,6 +20,7 @@ import {
   OTHER_FIELDS,
   recordOfBlockRow,
   shapeFieldOf,
+  snapshotColumnTypesOf,
 } from './block-rows.js';
 import { entriesBut, isKeyRead, LazyMap } from './lazy-map.js';
 import type { RecordRun } from './record-sets.js';
@@ -27,6 +28,7 @@ import { type ColumnSelection, RowBlockReader } from './row-block-reader.js';
 import { mergeOf, type Schema } from './schema.js';
 import { cloneShape, type Revision, type Shape, shapeValue } from './shape.js';
 import type { DocumentRecord, ParentRun, RecordHead, SnapshotRows } from './store.js';
+import { getOwn } from './util.js';
 
 /** No column: what a row is apart from its values */
 const NO_COLUMNS: ColumnSelection = new Map();
@@ -47,6 +49,8 @@ export class RowBlockRows implements SnapshotRows {
   readonly #kind: string;
   readonly #dimensions: CoordinateDimensions | undefined;
   readonly #attaches: AttachRuns;
+  /** The columns of the page the kind does not have (null until a record is read) */
+  #strange: ColumnSelection | null = null;
 
   constructor(rowBlock: Page, schema: Schema, kind: string, attaches: AttachRuns) {
     this.#rowBlock = rowBlock;
@@ -83,6 +87,12 @@ export class RowBlockRows implements SnapshotRows {
     return column?.type === 'shape' && (column.formIndex[i] as number) >= 0;
   }
 
+  #strangeColumns(): ColumnSelection {
+    const known = snapshotColumnTypesOf(this.#schema, this.#kind);
+    const names = this.#rowBlock.columns.map((c) => c.name);
+    return new Map(names.filter((n) => getOwn(known, n) === undefined).map((n) => [n, null]));
+  }
+
   getRecord(i: number): DocumentRecord {
     const row = { ...this.#reader.row(i, NO_COLUMNS), dimensions: this.#dimensions };
     const at: BlockRowPlace = {
@@ -93,6 +103,12 @@ export class RowBlockRows implements SnapshotRows {
       added: { serial: 0, writer: '', batchNumber: 0 },
       block: blockOfRow(this.#attaches, row.id),
     };
+    this.#strange ??= this.#strangeColumns();
+    if (this.#strange.size > 0) {
+      // A row of a value in one is refused, though no field asks for the column
+      const values = this.#reader.values(i, this.#strange) as BlockRow['values'];
+      recordOfBlockRow(this.#schema, this.#kind, { ...row, values }, at);
+    }
     return new SnapshotRowRecord(this.#schema, this.#kind, row, at, (selection) =>
       this.#reader.values(i, selection),
     );
@@ -155,6 +171,11 @@ class SnapshotRowRecord implements DocumentRecord {
       const shape = this.shapes.get(field);
       return shape ? shapeValue(shape) : this.fields.get(field);
     }
+    return this.#stored(field);
+  }
+
+  /** The value of a field as the columns hold it */
+  #stored(field: string): Value | undefined {
     const values = this.#values(columnsOfField(this.#schema, this.kind, field));
     const row = { ...this.#row, values: values as BlockRow['values'] };
     return fieldOfSnapshotRow(this.#schema, this.kind, row, field);
@@ -162,7 +183,7 @@ class SnapshotRowRecord implements DocumentRecord {
 
   /** The value of a field that holds no shape (undefined for one that does) */
   #plain(field: string): Value | undefined {
-    if (mergeOf(this.#schema, this.kind, field) !== 'shape') return this.getValue(field);
+    if (mergeOf(this.#schema, this.kind, field) !== 'shape') return this.#stored(field);
     return this.#read(columnsOfField(this.#schema, this.kind, field)).fields.get(field);
   }
 

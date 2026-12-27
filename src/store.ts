@@ -245,8 +245,8 @@ export interface RulesState {
   putAttachedRows?(rows: AttachedRows, which: Uint8Array): void;
   /**
    * Puts rows of a snapshot as records whole, without making a record per row (optional): each row
-   * is from then on the record {@link SnapshotRows.getRecord}, in place of a record of its id, until
-   * a record of its id is put ({@link putRecord}). A state without it takes each row as a record
+   * is from then on the record {@link SnapshotRows.getRecord}, until a record of its id is put
+   * ({@link putRecord}). The state holds no record of their ids. A state without it takes each row as a record
    */
   putSnapshotRows?(rows: SnapshotRows): void;
   /**
@@ -1192,7 +1192,32 @@ export class MemoryRulesState implements RulesState {
       },
       leaveSparse: (count) => rows.leaveSparse(count),
       leaveSmall: (kind) => rows.leaveSmall(kind),
+      cutLoose: (id) => this.#cutLoose(id),
     };
+  }
+
+  /**
+   * Makes a record that cannot be a row an object that holds all it has. It may be written over a row
+   * it reads the rest from, or be a row that is to leave its page: it would keep the page
+   */
+  #cutLoose(id: string): void {
+    const old = this.#records.get(id);
+    if (old && !(old instanceof RecordOver)) return;
+    const record = old ?? this.#snapshotRows.record(id);
+    if (!record) return;
+    let own: DocumentRecord;
+    try {
+      own = cloneRecord(record);
+    } catch (error) {
+      // A row that cannot be read stays where it is: who reads it is told
+      if (error instanceof TsuzuriError) return;
+      throw error;
+    }
+    if (!old) {
+      this.#snapshotRows.take(id);
+      this.#children.add(id, own.place);
+    }
+    this.#records.set(id, own);
   }
 
   get unfoldedCount(): number {

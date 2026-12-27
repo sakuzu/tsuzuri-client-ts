@@ -35,10 +35,12 @@ export class LazyMap<K, V> extends Map<K, V> {
     const own = [...super.entries()];
     const known = new Set(own.map(([k]) => k));
     for (const k of this.#gone ?? []) known.add(k);
+    // Read whole before anything changes: what throws leaves the map as it was
+    const read = [...all(known)];
     this.#read = null;
     this.#all = null;
     super.clear();
-    for (const [k, v] of all(known)) super.set(k, v);
+    for (const [k, v] of read) super.set(k, v);
     for (const [k, v] of own) super.set(k, v);
     for (const k of this.#gone ?? []) super.delete(k);
     this.#gone = null;

@@ -8,7 +8,7 @@
  *
  * A record is folded when it can be a row of a snapshot (`snapshotRow`): of a bulk kind with
  * columns, placed, of an id of the current form, no text of it holding the table of its characters.
- * The others stay objects. A state folds one page at a time, when it is told to: who tells it keeps
+ * The others are objects, cut loose from the page of the row they were. A state folds one page at a time, when it is told to: who tells it keeps
  * the time between the pages.
  */
 
@@ -45,6 +45,8 @@ export interface FoldState {
   leaveSparse(count: number): string[];
   /** The ids of the rows of the small pages of a kind, each given once */
   leaveSmall(kind: string): string[];
+  /** Makes a record that cannot be folded an object that holds no page */
+  cutLoose(id: string): void;
 }
 
 /** Records folded into a page */
@@ -67,7 +69,10 @@ interface FoldedRow {
 
 /** The records of a state that are to be folded, and the next of them in the order of their places */
 export class RecordFolder {
-  /** The ids of the records put since they were last folded that may be rows */
+  /**
+   * The ids of the records put since they were last folded whose kind has rows: one that cannot be a
+   * row is found as it is folded
+   */
   readonly #waiting = new Set<string>();
   /** The schema of the document, when it is known: it tells the kinds whose records are never rows */
   #schema: Schema | null;
@@ -81,11 +86,7 @@ export class RecordFolder {
 
   /** Notes a record that was put (undefined for one taken away) */
   note(id: string, record: DocumentRecord | undefined): void {
-    const may =
-      record?.place &&
-      (!this.#schema || hasRows(this.#schema, record.kind)) &&
-      !(record.texts && record.texts.size > 0);
-    if (may) this.#waiting.add(id);
+    if (record && (!this.#schema || hasRows(this.#schema, record.kind))) this.#waiting.add(id);
     else this.#waiting.delete(id);
   }
 
@@ -115,7 +116,7 @@ export class RecordFolder {
       if (record.kind !== kind) break;
       const row = rowOf(schema, state, record);
       if (!row) {
-        this.#waiting.delete(id);
+        this.#leaveOut(id, state);
         continue;
       }
       if (rows.length > 0 && points + row.points > PAGE_POINTS) break;
@@ -124,7 +125,7 @@ export class RecordFolder {
     }
     if (kind === null) return [];
     const pages: FoldedPage[] = [];
-    this.#write(schema, kind, rows, pages);
+    this.#write(schema, state, kind, rows, pages);
     for (const page of pages) for (const id of page.ids) this.#waiting.delete(id);
     return pages;
   }
@@ -133,19 +134,25 @@ export class RecordFolder {
    * Writes rows as a page. Rows that cannot be one are written as two, down to the row that cannot
    * be written: it stays what it is
    */
-  #write(schema: Schema, kind: string, rows: readonly FoldedRow[], out: FoldedPage[]): void {
+  #write(
+    schema: Schema,
+    state: FoldState,
+    kind: string,
+    rows: readonly FoldedRow[],
+    out: FoldedPage[],
+  ): void {
     if (rows.length === 0) return;
     let page: Page;
     try {
       page = pageOf(schema, kind, rows);
     } catch {
       if (rows.length === 1) {
-        this.#waiting.delete((rows[0] as FoldedRow).id);
+        this.#leaveOut((rows[0] as FoldedRow).id, state);
         return;
       }
       const half = rows.length >> 1;
-      this.#write(schema, kind, rows.slice(0, half), out);
-      this.#write(schema, kind, rows.slice(half), out);
+      this.#write(schema, state, kind, rows.slice(0, half), out);
+      this.#write(schema, state, kind, rows.slice(half), out);
       return;
     }
     const attaches = new Set<BlockState>();
@@ -161,6 +168,12 @@ export class RecordFolder {
     });
   }
 
+  /** A record that cannot be a row waits no more, until it is written again */
+  #leaveOut(id: string, state: FoldState): void {
+    this.#waiting.delete(id);
+    state.cutLoose(id);
+  }
+
   /** Sorts the next of the records that wait, with the rows to be moved */
   #sort(schema: Schema, state: FoldState): void {
     const list: { id: string; kind: string; parent: string; key: string }[] = [];
@@ -168,7 +181,8 @@ export class RecordFolder {
     const add = (id: string) => {
       const record = state.getRecord(id);
       if (!record?.place || !hasRows(schema, record.kind)) {
-        this.#waiting.delete(id);
+        if (record) this.#leaveOut(id, state);
+        else this.#waiting.delete(id);
         return;
       }
       kinds.add(record.kind);
