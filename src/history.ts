@@ -347,7 +347,12 @@ export interface StepTags {
    *   result is not complete
    */
   undo(tag: StepTag): StepWriteResult | null;
-  /** Makes again the targets of a step that are taken back, as {@link undo} takes them back */
+  /**
+   * Makes again the targets of a step that are taken back, as {@link undo} takes them back
+   *
+   * @throws What the redo threw before it made its first batch: `skipped` too, for a step dropped
+   *   before it was sent that would be skipped whole now. The step stays where it is
+   */
   redo(tag: StepTag): StepWriteResult | null;
   /**
    * Lets go of a step: it leaves the history, what it keeps leaves the bytes of the history, and
@@ -702,7 +707,8 @@ export interface ExtensionHistoryResults {}
  * What an undo or a redo did: the batch made, `dropped` (the batch it takes back was not sent and
  * is dropped instead), `unchanged` (it could write nothing and sent nothing; the step moved to the
  * other side all the same, but for a step dropped before it was sent that would be skipped whole
- * now, which leaves the history), or null when there is no step to take back or make again
+ * now, which leaves the history; with {@link StepTags.keepSteps} its redo throws, and it stays), or
+ * null when there is no step to take back or make again
  */
 export type HistoryResult = number | 'dropped' | 'unchanged' | keyof ExtensionHistoryResults | null;
 

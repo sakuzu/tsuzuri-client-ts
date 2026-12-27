@@ -46,7 +46,8 @@ It changes:
   `collision`, before it sends what waits
 - A redo of a step undone before it was sent works when the step added points, parts or characters.
   Before, it threw each time. When a step so undone would be skipped whole at its redo, it leaves the
-  history, and the redo gives `unchanged`; before, each redo threw at it
+  history, and the redo gives `unchanged`; before, each redo threw at it, as it does still for an
+  extension that keeps the steps or names the step
 - `Replica.dropUnsent` drops no batch that was sent once, also when the sequencer refused it to be
   sent again: it may have kept it. An undo of it is a batch of its own. Before, what was undone could
   come back
