@@ -18,7 +18,10 @@
     "outDir": "./dist",
     "rootDir": ".",
     "allowJs": true,
-    "paths": { "@sakuzu/tsuzuri-client": ["./src/index.ts"] }
+    "paths": {
+      "@sakuzu/tsuzuri-client": ["./src/index.ts"],
+      "@sakuzu/tsuzuri-client/sequencer-check": ["./src/sequencer-check.ts"]
+    }
   },
   "include": ["src", "test", "examples/server/batch-log.js", "examples/server/sequencer.js"]
 }

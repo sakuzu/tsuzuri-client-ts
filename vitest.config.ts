@@ -8,6 +8,10 @@ export default defineConfig({
   // The example of a server names the package as a program that uses it does
   resolve: {
     alias: {
+      // Before the package: an alias takes every name that starts with it
+      '@sakuzu/tsuzuri-client/sequencer-check': fileURLToPath(
+        new URL('src/sequencer-check.ts', import.meta.url),
+      ),
       '@sakuzu/tsuzuri-client': fileURLToPath(new URL('src/index.ts', import.meta.url)),
     },
   },

@@ -1,6 +1,6 @@
 {
   "$schema": "https://typedoc.org/schema.json",
-  "entryPoints": ["src/index.ts", "src/testing.ts", "src/rules.ts"],
+  "entryPoints": ["src/index.ts", "src/testing.ts", "src/rules.ts", "src/sequencer-check.ts"],
   "tsconfig": "tsconfig.build.json",
   "out": ".site",
   "name": "@sakuzu/tsuzuri-client",

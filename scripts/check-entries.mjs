@@ -8,6 +8,7 @@
 
 import { generateClientWriterId, Replica } from '@sakuzu/tsuzuri-client';
 import { applyBatchWithRules } from '@sakuzu/tsuzuri-client/rules';
+import { checkSequencer } from '@sakuzu/tsuzuri-client/sequencer-check';
 import { MemoryClient, MemorySequencer } from '@sakuzu/tsuzuri-client/testing';
 
 const schema = {
@@ -21,6 +22,7 @@ const client = new MemoryClient(new MemorySequencer({ schema }), {
 });
 if (!(client.replica instanceof Replica)) throw new Error('the entries hold two replicas');
 if (typeof applyBatchWithRules !== 'function') throw new Error('./rules has no rules');
+if (typeof checkSequencer !== 'function') throw new Error('./sequencer-check has no check');
 // Outside a Worker the script of the Worker does nothing
 await import('@sakuzu/tsuzuri-client/socket-worker');
-console.log('the four entries import, and are parts of one package');
+console.log('the five entries import, and are parts of one package');

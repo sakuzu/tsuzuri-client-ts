@@ -11,7 +11,7 @@
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
@@ -77,19 +77,23 @@ function specifiersOf(path: string, text: string): string[] {
   return out;
 }
 
-/** Why a module a source file names is not one it may import (null when it may) */
-function wrongImport(specifier: string): string | null {
-  if (specifier.startsWith('./')) {
-    const name = specifier.slice(2).replace(/\.js$/, '');
-    if (name.includes('/')) return 'a file out of the source';
-    if (!existsSync(resolve(SRC, `${name}.ts`))) return 'a file that is not there';
-    return null;
+/**
+ * Why a module a source file names is not one it may import (null when it may)
+ *
+ * @param file - The path of the source file, from `src`
+ */
+function wrongImport(file: string, specifier: string): string | null {
+  if (/^\.\.?\//.test(specifier)) {
+    const path = resolve(SRC, dirname(file), specifier.replace(/\.js$/, '.ts'));
+    if (!path.startsWith(SRC + sep)) return 'a file out of the source';
+    return existsSync(path) ? null : 'a file that is not there';
   }
   return PACKAGES.has(specifier) ? null : 'a package the source may not import';
 }
 
-const sourceFiles = readdirSync(SRC)
-  .filter((f) => f.endsWith('.ts'))
+const sourceFiles = readdirSync(SRC, { recursive: true, withFileTypes: true })
+  .filter((f) => f.isFile() && f.name.endsWith('.ts'))
+  .map((f) => relative(SRC, resolve(f.parentPath, f.name)))
   .sort();
 
 describe('the source of the package', () => {
@@ -101,7 +105,7 @@ describe('the source of the package', () => {
     it(`imports only its own files, Tabane and zstd: ${f}`, () => {
       const text = readFileSync(resolve(SRC, f), 'utf8');
       const wrong = specifiersOf(f, text)
-        .map((s) => [s, wrongImport(s)])
+        .map((s) => [s, wrongImport(f, s)])
         .filter(([, why]) => why !== null);
       expect(wrong).toEqual([]);
     });
@@ -120,8 +124,15 @@ describe('the source of the package', () => {
       'const g = await import(name);',
     ].join('\n');
     const found = specifiersOf('x.ts', text);
-    expect(found.map((s) => wrongImport(s) !== null)).toEqual(found.map(() => true));
+    expect(found.map((s) => wrongImport('x.ts', s) !== null)).toEqual(found.map(() => true));
     expect(found).toHaveLength(9);
+  });
+
+  it('is checked from the directory of the file', () => {
+    expect(wrongImport('sequencer-check/run.ts', '../wire.js')).toBeNull();
+    expect(wrongImport('sequencer-check/run.ts', './types.js')).toBeNull();
+    expect(wrongImport('sequencer-check/run.ts', './wire.js')).not.toBeNull();
+    expect(wrongImport('sequencer-check/run.ts', '../../test/vector-runner.js')).not.toBeNull();
   });
 });
 
@@ -186,7 +197,7 @@ function publicNames(file: string): string[] {
 }
 
 describe('the public names', () => {
-  for (const entry of ['index.ts', 'testing.ts', 'rules.ts']) {
+  for (const entry of ['index.ts', 'testing.ts', 'rules.ts', 'sequencer-check.ts']) {
     it.skipIf(!TERMS)(`of ${entry} hold no name of what an extension adds`, () => {
       const names = publicNames(resolve(SRC, entry));
       expect(names.length).toBeGreaterThan(entry === 'index.ts' ? 200 : 10);

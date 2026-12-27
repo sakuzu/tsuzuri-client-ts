@@ -336,6 +336,19 @@ const RULES = [
   'WAITING_SERIAL',
 ];
 
+/** The names of `@sakuzu/tsuzuri-client/sequencer-check` */
+const SEQUENCER_CHECK = [
+  'CheckAccess',
+  'CheckedExchange',
+  'CheckOfReport',
+  'CheckResult',
+  'checkSequencer',
+  'CheckSequencerOptions',
+  'CheckUser',
+  'NotCheckedCause',
+  'SequencerReport',
+];
+
 /** The names of `@sakuzu/tsuzuri-client/socket-worker`: it starts the Worker of the socket */
 const SOCKET_WORKER: string[] = [];
 
@@ -369,6 +382,10 @@ describe('the public surface', () => {
 
   it('@sakuzu/tsuzuri-client/rules exports the names of its list', () => {
     expect(sorted(exportsOf(resolve(SRC, 'rules.ts')))).toEqual(sorted(RULES));
+  });
+
+  it('@sakuzu/tsuzuri-client/sequencer-check exports the names of its list', () => {
+    expect(sorted(exportsOf(resolve(SRC, 'sequencer-check.ts')))).toEqual(sorted(SEQUENCER_CHECK));
   });
 
   it('@sakuzu/tsuzuri-client/socket-worker exports no name', () => {
