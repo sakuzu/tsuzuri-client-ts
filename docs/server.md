@@ -284,7 +284,7 @@ never with those of your users.
 
 Each check says `passed`, `failed` with what was expected and exchanged, or `notChecked` with the
 reason. The command exits with 1 when a check failed, with 2 when none failed but the server was not
-available for some, and with 3 when it could not start. `--only <id>` runs one check, and `--json`
+available for some, and with 3 when it could not start or go on. `--only <id>` runs one check, and `--json`
 prints the report as JSON. A test in JavaScript calls `checkSequencer` of
 `@sakuzu/tsuzuri-client/sequencer-check` with the same options, and reads the report.
 

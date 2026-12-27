@@ -57,12 +57,9 @@ afterAll(async () => {
 
 /** Runs the command with the options of the example, with some changed, for the server that runs */
 function run(changes: string, ...args: string[]) {
-  const file = join(directory, 'check.config.mjs');
-  const example = resolve(ROOT, 'examples/server/check.config.mjs');
-  writeFileSync(
-    file,
-    `import config from ${JSON.stringify(example)};
-const getAccess = (document, user) => {
+  const file = fileOf(
+    'check.config.mjs',
+    `const getAccess = (document, user) => {
   const access = config.getAccess(document, user);
   return access && { ...access, url: ${JSON.stringify(server.url)} };
 };
@@ -72,6 +69,14 @@ export default { ...config, getAccess, ${changes} };
 `,
   );
   return runFile(file, ...args);
+}
+
+/** A file of options over those of the example */
+function fileOf(name: string, code: string): string {
+  const file = join(directory, name);
+  const example = resolve(ROOT, 'examples/server/check.config.mjs');
+  writeFileSync(file, `import config from ${JSON.stringify(example)};\n${code}\n`);
+  return file;
 }
 
 function runFile(...args: string[]) {
@@ -151,6 +156,31 @@ describe('tsuzuri-check-sequencer', () => {
     expect(thrown).toMatchObject({
       code: 3,
       err: expect.stringContaining('no document today'),
+    });
+  });
+
+  it('exits with 3 when a function of the options leaves it unfinished', async () => {
+    const never = await runFile(
+      fileOf(
+        'never.mjs',
+        'export default { ...config, createDocument: () => new Promise(() => {}) };',
+      ),
+    );
+    expect(never).toMatchObject({
+      code: 3,
+      out: '',
+      err: expect.stringContaining('never finished'),
+    });
+    const spawns = `import { spawn } from 'node:child_process';
+const createDocument = () => {
+  spawn('/no/such/server');
+  return new Promise((resolve) => setTimeout(resolve, 5000, 'x'));
+};
+export default { ...config, createDocument };`;
+    expect(await runFile(fileOf('spawns.mjs', spawns))).toMatchObject({
+      code: 3,
+      out: '',
+      err: expect.stringContaining('/no/such/server'),
     });
   });
 

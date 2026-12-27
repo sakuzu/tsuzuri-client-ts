@@ -106,12 +106,17 @@ async function run() {
   return { text: values.json ? jsonOf(report) : textOf(report), code: exitCodeOf(report) };
 }
 
+/** Says why it could not go on, and exits @param {any} error */
+function giveUp(error) {
+  const known = error?.name === 'TsuzuriError' || error?.message === USAGE;
+  const text = known ? error.message : (error?.stack ?? String(error));
+  process.stderr.write(`${text}\n`, () => process.exit(3));
+}
+
+// What the functions of the options leave behind: an error nobody waits for, and a promise that
+// never settles, with which Node would end as if all were well
+process.on('uncaughtException', giveUp);
+process.on('beforeExit', () => giveUp('a function of the options never finished'));
+
 // It exits by itself, once all is written: the file of the options may hold a server open
-run().then(
-  ({ text, code }) => process.stdout.write(text, () => process.exit(code)),
-  (error) => {
-    const known = error?.name === 'TsuzuriError' || error?.message === USAGE;
-    const text = known ? error.message : (error?.stack ?? String(error));
-    process.stderr.write(`${text}\n`, () => process.exit(3));
-  },
-);
+run().then(({ text, code }) => process.stdout.write(text, () => process.exit(code)), giveUp);

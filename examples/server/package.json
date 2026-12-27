@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@sakuzu/tabane": "^1.0.0",
-    "@sakuzu/tsuzuri-client": "^1.0.0",
+    "@sakuzu/tsuzuri-client": "^1.1.0",
     "ws": "^8.18.0"
   }
 }

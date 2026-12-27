@@ -5,7 +5,8 @@
 
 /**
  * The options of `tsuzuri-check-sequencer` for the server of `server.js`. Start the server, then run
- * `npx tsuzuri-check-sequencer check.config.mjs`. It writes new documents into the data of the server
+ * `npx -p @sakuzu/tsuzuri-client tsuzuri-check-sequencer check.config.mjs`. It writes new documents
+ * into the data of the server
  */
 
 import { randomUUID } from 'node:crypto';

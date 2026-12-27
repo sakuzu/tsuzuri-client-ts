@@ -157,13 +157,22 @@ export const PRESENCE_CHECKS: readonly Check[] = [
       const { serial } = await t.write(c);
       show(c, { a: 1 });
       await seen(t, other, c.writer, 'a', 1);
+      // An empty one may have come before, as the other connected
+      const from = other.received.length;
       c.end();
       const isEmpty = (v: Value | undefined) => Object.keys(membersOf(v)).length === 0;
       const m = await t.until(
         () =>
-          presencesOf(other, c.writer).find(
-            (x) => x.whole === true && isEmpty(x.state) && isEmpty(x.drags),
-          ),
+          other.received
+            .slice(from)
+            .find(
+              (x) =>
+                x.type === 'presence' &&
+                x.writer === c.writer &&
+                x.whole === true &&
+                isEmpty(x.state) &&
+                isEmpty(x.drags),
+            ),
         'a presence `whole` with no member, of the writer that left',
       );
       if (!isSerial(m.serial) || m.serial < serial) {

@@ -266,8 +266,8 @@ npx -p @sakuzu/tsuzuri-client tsuzuri-check-sequencer check.config.mjs
 
 項目ごとに、`passed`、`failed` (期待した事と実際のやり取りが付きます)、`notChecked` (理由が付きます) の
 どれかが出ます。終了コードは、落ちた項目があれば 1、落ちた項目は無くてもサーバーの都合で確かめられない項目が
-あれば 2、始められなければ 3 です。`--only <id>` で項目を選び、`--json` で報告を JSON にします。JavaScript の
-試験からは、`@sakuzu/tsuzuri-client/sequencer-check` の `checkSequencer` を同じ設定で呼び、報告を読みます。
+あれば 2、始められないか、途中で止まった時は 3 です。`--only <id>` で項目を選び、`--json` で報告を JSON に
+します。JavaScript の試験からは、`@sakuzu/tsuzuri-client/sequencer-check` の `checkSequencer` を同じ設定で呼び、報告を読みます。
 
 コマンドは全部を確かめるわけではありません。スナップショットやブロックなど、確かめていない事は報告の最後に
 出ます。サーバーの中も見えません。次の事は、自分の試験で確かめてください。例の試験

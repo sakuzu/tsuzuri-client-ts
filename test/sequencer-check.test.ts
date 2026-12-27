@@ -459,6 +459,36 @@ describe('a sequencer with presence', () => {
     expect(idsOf(results, 'passed')).toEqual(['hello.welcome', ...PRESENCE]);
   });
 
+  it('may tell of a writer that shows nothing when a replica connects', async () => {
+    const alter = (): Alteration => {
+      const writers: Value[] = [];
+      return {
+        toReplica: (m) => {
+          if (m.type !== 'welcome') return m;
+          const empty = writersSeen.map((writer) => ({
+            type: 'presence',
+            writer,
+            user: { id: 'x' },
+            state: {},
+            drags: {},
+            whole: true,
+            serial: 0,
+          }));
+          writersSeen.push(...writers);
+          return [m, ...empty];
+        },
+        toSequencer: (m) => {
+          if (m.type === 'hello') writers.push(m.writer);
+          return m;
+        },
+      };
+    };
+    const writersSeen: Value[] = [];
+    const { results } = await checkSequencer({ ...withPresence(alter), only: ['presence.left'] });
+    expect(failuresOf(results)).toEqual([]);
+    expect(idsOf(results, 'passed')).toContain('presence.left');
+  });
+
   it('may hide the state of a reader', async () => {
     const hides = (): Alteration => {
       const { toSequencer, toReplica } = dropsDragsOfReaders();
