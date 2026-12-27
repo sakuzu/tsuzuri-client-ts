@@ -11,7 +11,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import type { Operation } from '../src/batch.js';
+import type { Batch, Operation } from '../src/batch.js';
 import { TsuzuriError } from '../src/errors.js';
 import { elementId, recordId } from '../src/ids.js';
 import { keyBetween } from '../src/order-key.js';
@@ -267,6 +267,23 @@ describe('the steps the history lets go of by itself', () => {
     const step = tags.lastEdit as StepTag;
     expect(a.history.undo()).toBe('dropped');
     a.history.changeWriter(a.replica.changeWriter(D, { reason: 'writerInUse' }));
+    expect(removed).toEqual([[step]]);
+    expect(tags.has(step)).toBe(false);
+  });
+
+  it('tells a step dropped before it was sent that a redo cannot make again', () => {
+    const { a, tags, removed } = made();
+    const id = recordId(A, 3);
+    a.edit([figure(id, L1, 'X')]);
+    a.replica.takeOutgoing();
+    const { batchNumber } = a.replica.waiting[0] as Batch;
+    a.edit([color(id, 'green')]);
+    const step = tags.lastEdit as StepTag;
+    expect(a.history.undo()).toBe('dropped');
+    a.replica.refuse(batchNumber, false, 'limit');
+    a.history.forgetBatch(batchNumber);
+    removed.length = 0;
+    expect(tags.redo(step)).toEqual({ result: 'unchanged', batches: [], complete: true });
     expect(removed).toEqual([[step]]);
     expect(tags.has(step)).toBe(false);
   });

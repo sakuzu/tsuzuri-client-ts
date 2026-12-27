@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { type Batch, batchDigest, type Operation } from '../src/batch.js';
 import { sharesWriter } from '../src/replica.js';
 import { sha256 } from '../src/sha256.js';
-import type { RulesState } from '../src/store.js';
+import { MemoryRulesState, type RulesState } from '../src/store.js';
 import { summarize, summaryDigest } from '../src/summary.js';
 import { MemoryClient, MemorySequencer, syncClients } from '../src/testing.js';
 import { A, B, DRAWING, L1, S, SETTINGS } from './scenarios/common.js';
@@ -196,6 +196,22 @@ describe('the batches of another instance under the writer id of a replica', () 
     expect(client.replica.waiting).toEqual([mine]);
     expect(sharesWriter(client.replica)).toBe(true);
     client.replica.changeWriter(B, { reason: 'collision' });
+    expect(sharesWriter(client.replica)).toBe(false);
+  });
+
+  it('tell it of the number of a batch dropped, not of one of the new writer id', () => {
+    const { client, serial } = waiting();
+    client.edit([VISIBLE]);
+    const second = client.replica.waiting[1] as Batch;
+    expect(client.replica.dropUnsent(2)).toBe(true);
+    client.replica.receive({ ...second, serial });
+    expect(sharesWriter(client.replica)).toBe(true);
+    client.replica.changeWriter(B, { reason: 'collision' });
+    client.edit([VISIBLE]);
+    syncClients(client);
+    client.replica.reset(new MemoryRulesState());
+    for (const b of client.sequencer.log) client.replica.receive(b);
+    expect(client.sequencer.log.at(-1)).toMatchObject({ writer: B, batchNumber: 2 });
     expect(sharesWriter(client.replica)).toBe(false);
   });
 

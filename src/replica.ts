@@ -501,6 +501,8 @@ export class Replica {
   #nextBatch: number;
   /** Whether another instance wrote a batch under the writer id of now ({@link sharesWriter}) */
   #sharesWriter = false;
+  /** The numbers of the batches of the writer id of now dropped before they were sent */
+  readonly #dropped = new Set<number>();
   /** How many times it was reset */
   #resets = 0;
   /** What the waiting batches read of the tree (null until it is asked for) */
@@ -906,6 +908,7 @@ export class Replica {
     const held = this.waiting;
     const whole = this.#rules !== undefined && this.#reaches(last, true);
     this.#waiting.pop();
+    this.#dropped.add(batchNumber);
     if (!this.#rules) {
       this.#tree?.leave(last.batch);
       this.#remake(last.records, last.blocks);
@@ -1045,8 +1048,11 @@ export class Replica {
       if (at >= 0 && this.#isSame((this.#waiting[at] as Waiting).batch, b)) {
         return this.#receiveWaiting(at, b);
       }
-      // This instance made another batch of the number, or none yet: another instance made it
-      if (at >= 0 || b.batchNumber >= this.#nextBatch) this.#sharesWriter = true;
+      // This instance made another batch of the number, sent none of it, or made none yet: another
+      // instance made it
+      if (at >= 0 || b.batchNumber >= this.#nextBatch || this.#dropped.has(b.batchNumber)) {
+        this.#sharesWriter = true;
+      }
     }
     return this.#received(b, this.#confirm(b));
   }
@@ -1469,6 +1475,7 @@ export class Replica {
     }
     this.#nextBatch = number + 1;
     this.#sharesWriter = false;
+    this.#dropped.clear();
     this.failed.push(...failed);
     scratch.clear();
     return {

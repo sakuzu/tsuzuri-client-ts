@@ -666,6 +666,31 @@ describe('a writer id another instance writes under', () => {
     expect(failed).toEqual([]);
   });
 
+  it('is left when the other took the number of a batch dropped before it was sent', async () => {
+    const server = sequencer();
+    const a = connected(server, A);
+    await settle(server, a);
+    a.connection.close();
+    await server.delivered();
+    a.history.edit([figure(rid(A, 1), L1, 'W')]);
+    expect(a.history.undo()).toBe('dropped');
+    a.history.edit([figure(rid(A, 2), L1, 'X')]);
+    a.history.edit([{ type: 'set', id: rid(A, 2), field: 's.color', value: 'green' }]);
+    // The batch of the other makes the same second figure
+    const [first] = others(1) as [Batch];
+    server.hub.submit({
+      ...first,
+      operations: [1, 2].map((n) => figure(rid(A, n), L1, `Z${n}1`, { 's.color': 'blue' })),
+    });
+    a.connection.connect();
+    await settle(server, a);
+    const { writer, confirmed, failed } = a.replica;
+    expect(writer).not.toBe(A);
+    expect(failed).toEqual([]);
+    expect(confirmed.getRecord(rid(A, 2))?.fields.get('s.color')).toBe('blue');
+    expect(confirmed.getRecord(rid(writer, 1))?.fields.get('s.color')).toBe('green');
+  });
+
   it('is left online too, once such a batch comes', async () => {
     const c = await handClient(NEVER_OVER());
     c.replica.write([figure(rid(A, 1), L1, 'W')]);
@@ -676,6 +701,7 @@ describe('a writer id another instance writes under', () => {
     c.log.push(theirs);
     c.transport.tell({ type: 'batches', batches: [theirs] });
     expect(c.connection.status).not.toBe('online');
+    expect(c.transport.listener).toBeNull();
     c.timers
       .filter((t) => t.ms !== 1000)
       .at(-1)

@@ -45,7 +45,8 @@ It changes:
   another instance writes under the writer id, the `Connection` takes a new one as after
   `collision`, before it sends what waits
 - A redo of a step undone before it was sent works when the step added points, parts or characters.
-  Before, it threw each time
+  Before, it threw each time. A step so undone that cannot be made again leaves the history, and the
+  redo gives `unchanged`; before, each redo threw at it
 - An undo no longer puts back the value of an earlier batch the sequencer refused, when a later batch
   came before the client heard of the refusal
 - `MessageSequencer` of `@sakuzu/tsuzuri-client/testing` passes on the presences that follow a batch

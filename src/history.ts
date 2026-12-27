@@ -699,7 +699,8 @@ export interface ExtensionHistoryResults {}
 /**
  * What an undo or a redo did: the batch made, `dropped` (the batch it takes back was not sent and
  * is dropped instead), `unchanged` (it could write nothing and sent nothing; the step moved to the
- * other side all the same), or null when there is no step to take back or make again
+ * other side all the same, but for a step dropped before it was sent that cannot be made again,
+ * which leaves the history), or null when there is no step to take back or make again
  */
 export type HistoryResult = number | 'dropped' | 'unchanged' | keyof ExtensionHistoryResults | null;
 
@@ -1041,9 +1042,11 @@ export class UndoHistory {
 
   /**
    * Makes again a step whose batch was dropped before it was sent, as a new batch: the step it is
-   * then, named by the same tag, goes on a side. Returns the number of the batch
+   * then, named by the same tag, goes on a side. Returns the number of the batch. A step that would
+   * be skipped whole (what it wrote was made by a batch refused since) is let go of: kept, it would
+   * stop each redo and hold the steps under it
    */
-  #again(step: Step, to: Step[]): number {
+  #again(step: Step, to: Step[]): number | 'unchanged' {
     const part = step.parts[0] as Part;
     const writer = this.replica.writer;
     const { spread } = part;
@@ -1056,7 +1059,14 @@ export class UndoHistory {
       { writer, batchNumber: number },
       { spread },
     );
-    const { batchNumber: batch } = this.replica.write(operations, step.purpose);
+    let batch: number;
+    try {
+      batch = this.replica.write(operations, step.purpose).batchNumber;
+    } catch (e) {
+      if (!(e instanceof TsuzuriError) || e.code !== 'skipped') throw e;
+      this.#removed([step]);
+      return 'unchanged';
+    }
     const again = newStep(
       writer,
       [this.#part(batch, operations, spread, intents)],
@@ -1609,9 +1619,10 @@ export class UndoHistory {
     const lost = {
       writers: new Set([change.previous, change.writer]),
       batches: new Set(
-        [...gone, ...steps.flatMap((s) => s.parts.map((p) => p.batch))].map((n) =>
-          batchKey(change.previous, n),
-        ),
+        [...gone, ...steps.flatMap((s) => s.parts.map((p) => p.batch))]
+          // Not the batch of the elements of the rows of an attach, which are there
+          .filter((n) => n !== 0)
+          .map((n) => batchKey(change.previous, n)),
       ),
     };
     for (const s of steps) {
@@ -1780,8 +1791,8 @@ export class UndoHistory {
     let out: StepWriteResult;
     try {
       if (step.dropped) {
-        const batch = this.#again(step, to);
-        out = { result: batch, batches: [batch], complete: true };
+        const result = this.#again(step, to);
+        out = { result, batches: typeof result === 'number' ? [result] : [], complete: true };
       } else if (this.#dropLast(step, direction)) {
         to.push(step);
         out = { result: 'dropped', batches: [], complete: true };

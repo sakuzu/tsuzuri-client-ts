@@ -501,6 +501,24 @@ describe('the redo of a step dropped before it was sent, of what it made itself'
     expect(a.getShownValue(L1, 'name')).toBe('Layer 1 b');
   });
 
+  it('is let go of when what it wrote was refused since, and the step under it is redone', () => {
+    const { clients } = setup(A);
+    const a = clients[0] as MemoryClient;
+    a.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.3 }]);
+    a.edit([figure(X, L1, 'V')]);
+    a.replica.takeOutgoing();
+    a.edit([{ type: 'set', id: X, field: 'p.n', value: 1 }]);
+    a.edit([{ type: 'set', id: L1, field: 'visible', value: false }]);
+    expect([a.history.undo(), a.history.undo()]).toEqual(['dropped', 'dropped']);
+    a.replica.refuse(2, false, 'limit');
+    a.history.forgetBatch(2);
+    expect(a.history.redoStepCount).toBe(2);
+    expect(a.history.redo()).toBe('unchanged');
+    expect(a.history.redoStepCount).toBe(1);
+    expect(a.history.redo()).toBeTypeOf('number');
+    expect(a.getShownValue(L1, 'visible')).toBe(false);
+  });
+
   it('is forgotten with the steps that name what it made, once the writer id changes', () => {
     const { others } = withSteps(B);
     const b = others[0] as MemoryClient;
@@ -767,6 +785,9 @@ describe('a new writer id', () => {
       b.edit([{ type: 'vertexMove', id: recordId(B, 1), field: 'geometry', element, at: [13, 3] }]);
       expect(b.history.undo()).toBe('dropped');
       expect(change(b, [])).toEqual([1]);
+      // Again, the attach accepted under the writer id before
+      b.replica.accept(1, 2);
+      b.history.changeWriter(b.replica.changeWriter('1EEEEEEEEEEEE', { reason: 'writerInUse' }));
       expect(b.history.redo()).toBeTypeOf('number');
       expect(coords(b, recordId(D, 1))?.[1]).toEqual([13, 3]);
     });
