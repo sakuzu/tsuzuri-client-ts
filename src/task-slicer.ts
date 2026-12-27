@@ -5,8 +5,8 @@
  * Long work done in tasks of a short time each, so that a page draws and answers its user between
  * them: applying many batches, folding records into columns, reading the files of blocks
  *
- * The next task is asked for with a message to the thread itself (`MessageChannel`): a timer of 0 ms
- * waits 4 ms once nested, and a whole second in a page no one sees.
+ * In a page, the next task is asked for with a message to the thread itself (`MessageChannel`): a
+ * timer of 0 ms waits 4 ms once nested, and a whole second in a page no one sees.
  */
 
 /** The time a task works for (ms) when the options tell none */
@@ -20,8 +20,33 @@ export interface TaskSlicerOptions {
   getTime?(): number;
 }
 
-/** In Node, a port that listens keeps the process: the one here does only while work is left */
-type NodePort = MessagePort & { ref?(): void; unref?(): void };
+/** Runs a task after the task of now. One that is `idle` keeps no process of Node */
+type Post = (task: () => void, idle: boolean) => void;
+
+/**
+ * Node takes the messages of a port one after another in one turn, those sent meanwhile too: its
+ * sockets and timers would wait for all the work. What it runs with `setImmediate` they do not
+ */
+function postOfNode(): Post | null {
+  const node = globalThis as { setImmediate?(task: () => void): { unref?(): void } | undefined };
+  if (!node.setImmediate) return null;
+  // Read at each call: a test may have put a clock of its own in place of it
+  return (task, idle) => {
+    const immediate = node.setImmediate?.(task);
+    if (idle) immediate?.unref?.();
+  };
+}
+
+/** Each message comes in a task of its own, in the order they are sent */
+function postOfPage(): Post {
+  const tasks: (() => void)[] = [];
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => tasks.shift()?.();
+  return (task) => {
+    tasks.push(task);
+    port2.postMessage(null);
+  };
+}
 
 /**
  * Tells work when the task it runs in used its time, and goes on with it in another. What works in
@@ -32,10 +57,8 @@ export class TaskSlicer {
   readonly #getTime: () => number;
   /** When the work of the task of now began (null when none did) */
   #since: number | null = null;
-  /** What each message sent to the thread runs (null for one that only tells that a task ended) */
-  readonly #tasks: ((() => void) | null)[] = [];
-  /** The end of the channel the messages are sent to, and the one they are taken at */
-  #ends: { readonly sent: MessagePort; readonly taken: NodePort } | null = null;
+  /** Runs what is posted (made with the first) */
+  #later: Post | null = null;
 
   constructor(options: TaskSlicerOptions = {}) {
     this.#sliceMs = options.sliceMs ?? SLICE_MS;
@@ -50,13 +73,13 @@ export class TaskSlicer {
     const now = this.#getTime();
     if (this.#since !== null) return now - this.#since >= this.#sliceMs;
     this.#since = now;
-    this.#send(null);
+    this.#send(() => {}, true);
     return false;
   }
 
   /** Runs a task after the task of now, which is given its own time */
   post(task: () => void): void {
-    this.#send(task);
+    this.#send(task, false);
   }
 
   /** Waits for another task when the task of now used its time */
@@ -64,27 +87,12 @@ export class TaskSlicer {
     if (this.isOver) await new Promise<void>((resolve) => this.post(resolve));
   }
 
-  #send(task: (() => void) | null): void {
-    this.#ends ??= this.#open();
-    this.#tasks.push(task);
-    if (task) this.#ends.taken.ref?.();
-    this.#ends.sent.postMessage(null);
-  }
-
-  /** A channel whose messages come to {@link #next}, each in a task of its own */
-  #open(): { readonly sent: MessagePort; readonly taken: NodePort } {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = () => this.#next();
-    const taken: NodePort = port1;
-    taken.unref?.();
-    return { sent: port2, taken };
-  }
-
-  #next(): void {
-    this.#since = null;
-    const task = this.#tasks.shift();
-    if (this.#tasks.every((left) => left === null)) this.#ends?.taken.unref?.();
-    task?.();
+  #send(task: () => void, idle: boolean): void {
+    this.#later ??= postOfNode() ?? postOfPage();
+    this.#later(() => {
+      this.#since = null;
+      task();
+    }, idle);
   }
 }
 

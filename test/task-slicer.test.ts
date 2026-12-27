@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { spawnSync } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TaskSlicer } from '../src/task-slicer.js';
 
 /** A clock moved by hand */
@@ -10,6 +10,8 @@ class Clock {
   now = 0;
   readonly getTime = () => this.now;
 }
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('the slicer of tasks', () => {
   it('tells when the task of now used its time, counted from the first time it is asked', async () => {
@@ -52,6 +54,43 @@ describe('the slicer of tasks', () => {
       'c false',
       'after c true',
     ]);
+  });
+
+  it('lets the timers and the sockets of Node run between two tasks', async () => {
+    const slicer = new TaskSlicer({ sliceMs: 0 });
+    let timers = 0;
+    const count = setInterval(() => timers++, 1);
+    const start = performance.now();
+    for (let i = 0; i < 20; i++) {
+      await slicer.pause();
+      const until = performance.now() + 3;
+      while (performance.now() < until);
+    }
+    clearInterval(count);
+    expect(performance.now() - start).toBeGreaterThan(50);
+    // One in each of the tasks, but those a slow machine joined
+    expect(timers).toBeGreaterThan(5);
+  });
+
+  it('runs the tasks of a page, which has no setImmediate, by messages', async () => {
+    vi.stubGlobal('setImmediate', undefined);
+    const clock = new Clock();
+    const slicer = new TaskSlicer({ sliceMs: 10, getTime: clock.getTime });
+    const seen: string[] = [];
+    slicer.isOver;
+    clock.now += 10;
+    expect(slicer.isOver).toBe(true);
+    await new Promise<void>((resolve) => {
+      slicer.post(() => {
+        seen.push(`a ${slicer.isOver}`);
+        slicer.post(() => {
+          seen.push('c');
+          resolve();
+        });
+      });
+      slicer.post(() => seen.push('b'));
+    });
+    expect(seen).toEqual(['a false', 'b', 'c']);
   });
 
   it('waits for another task only once the time is used', async () => {

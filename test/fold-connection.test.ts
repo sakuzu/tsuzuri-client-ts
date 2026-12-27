@@ -7,8 +7,8 @@
  * is the same
  */
 
-import { describe, expect, it } from 'vitest';
-import type { Operation, SequencedBatch } from '../src/batch.js';
+import { describe, expect, it, vi } from 'vitest';
+import type { Batch, Operation, SequencedBatch } from '../src/batch.js';
 import { Connection } from '../src/connection.js';
 import { Replica } from '../src/replica.js';
 import type { MemoryRulesState } from '../src/store.js';
@@ -27,13 +27,18 @@ function slicerOf(units: number): TaskSlicer {
 
 /** A transport driven by hand */
 class HandTransport implements Transport {
+  readonly sent: Message[] = [];
   listener: TransportListener | null = null;
+  opened = 0;
 
   open(listener: TransportListener): void {
     this.listener = listener;
+    this.opened++;
   }
 
-  send(): void {}
+  send(message: Message): void {
+    this.sent.push(message);
+  }
 
   close(): void {
     this.listener = null;
@@ -57,20 +62,27 @@ async function handClient(slicer: TaskSlicer) {
     slicer,
     setTimer: (task, ms) => timers.push({ task, ms }),
   });
-  connection.connect();
-  await until(() => transport.listener !== null);
-  transport.listener?.onOpen();
-  transport.tell({
-    type: 'welcome',
-    protocol: 'tsuzuri/1.0',
-    serial: 0,
-    snapshot: null,
-    capabilities: [],
-    limits: {},
-    durable: true,
-    readOnly: false,
-  });
   let serial = 0;
+  const log: SequencedBatch[] = [];
+  /** Answers the hello of the transport opened next, with the batches after the serial it has */
+  const welcome = async (opened: number) => {
+    await until(() => transport.opened === opened && transport.listener !== null);
+    transport.listener?.onOpen();
+    transport.tell({
+      type: 'welcome',
+      protocol: 'tsuzuri/1.0',
+      serial,
+      snapshot: null,
+      capabilities: [],
+      limits: {},
+      durable: true,
+      readOnly: false,
+    });
+    const seen = replica.confirmed.serial;
+    if (serial > seen) transport.tell({ type: 'batches', batches: log.slice(seen) });
+  };
+  connection.connect();
+  await welcome(1);
   /** Tells batches of a writer of a server in one message, each of the operations given */
   const batches = (...operations: Operation[][]) => {
     const list = operations.map((ops): SequencedBatch => {
@@ -84,11 +96,23 @@ async function handClient(slicer: TaskSlicer) {
         serial,
       };
     });
+    log.push(...list);
     transport.tell({ type: 'batches', batches: list });
   };
   batches([{ type: 'create', id: L1, kind: 'layer', place: { parent: null, key: 'V' } }]);
   let made = 0;
   /** Operations that make `count` figures */
+  /** Tells the client that a batch of it was accepted */
+  const accept = (batch: Batch) => {
+    serial++;
+    log.push({ ...batch, serial });
+    transport.tell({
+      type: 'accepted',
+      writer: batch.writer,
+      batchNumber: batch.batchNumber,
+      serial,
+    });
+  };
   const figures = (count: number) =>
     Array.from({ length: count }, () => figure(rid(S, ++made + 10), L1, `V${made}1`));
   return {
@@ -97,6 +121,8 @@ async function handClient(slicer: TaskSlicer) {
     transport,
     timers,
     batches,
+    accept,
+    welcome,
     figures,
     confirmed: () => replica.confirmed as MemoryRulesState,
     /** The timers set and not run yet of a time */
@@ -174,6 +200,105 @@ describe('the batches due, applied in tasks', () => {
   });
 });
 
+describe('a batch accepted that waits for another task', () => {
+  const ENDS = {
+    'the connection is closed, its writer id in use': { type: 'closing', reason: 'writerInUse' },
+    'a later batch is refused as a collision': { type: 'refused', reason: 'collision' },
+  };
+  for (const [what, message] of Object.entries(ENDS)) {
+    it(`is not made again under a new writer id when ${what}`, async () => {
+      for (let before = 0; before < 12; before++) {
+        const c = await handClient(slicerOf(5));
+        await idle();
+        const { replica, connection, transport } = c;
+        const refused = message.type === 'refused';
+        replica.write([figure(rid(A, 1), L1, 'W')]);
+        if (refused) replica.write([figure(rid(A, 2), L1, 'X')]);
+        connection.sendWaiting();
+        const [first] = replica.waiting;
+        c.batches(...Array.from({ length: before }, () => c.figures(1)));
+        c.accept(first as Batch);
+        transport.tell({
+          ...message,
+          retryable: !refused,
+          ...(refused && { writer: A, batchNumber: 2 }),
+        });
+        const { writer } = replica;
+        expect(writer).not.toBe(A);
+        // Its batch comes with its serial on the next connection
+        transport.listener?.onClose(1006, '');
+        for (const { task } of c.timers) task();
+        await c.welcome(2);
+        await until(() => connection.status === 'online');
+        expect(replica.waiting.map((b) => b.writer)).toEqual(refused ? [writer] : []);
+        const ids = [...replica.shown.listRecordIds()].filter((id) => !id.startsWith(S));
+        expect(ids.filter((id) => id !== L1).sort()).toEqual(
+          [rid(A, 1), ...(refused ? [rid(writer, 1)] : [])].sort(),
+        );
+        connection.close();
+      }
+    });
+  }
+});
+
+describe('a batch refused as its writer id is in use', () => {
+  const refusal = (batchNumber: number, reason = 'writerInUse') => ({
+    type: 'refused',
+    writer: A,
+    batchNumber,
+    retryable: false,
+    reason,
+  });
+
+  it('is sent again at once under the same writer id, and a collision takes a new one', async () => {
+    const c = await handClient(NEVER_OVER());
+    c.replica.write([figure(rid(A, 1), L1, 'W')]);
+    c.connection.sendWaiting();
+    c.transport.tell(refusal(1));
+    expect(c.replica.writer).toBe(A);
+    const [timer] = c.timersOf(0);
+    expect(c.timersOf(0)).toHaveLength(1);
+    timer?.task();
+    await c.welcome(2);
+    await until(() => c.connection.status === 'online');
+    expect(c.transport.sent.filter((m) => m.type === 'batch')).toHaveLength(2);
+    c.transport.tell(refusal(1, 'collision'));
+    expect(c.replica.writer).not.toBe(A);
+
+    const other = await handClient(NEVER_OVER());
+    other.replica.write([figure(rid(A, 1), L1, 'W')]);
+    other.connection.sendWaiting();
+    other.transport.tell(refusal(1, 'collision'));
+    expect(other.replica.writer).not.toBe(A);
+  });
+
+  it.each([
+    ['connect was called while it was open', false],
+    ['it was closed and connected', true],
+  ])('may be so once more when %s since', async (_what, closes) => {
+    const c = await handClient(NEVER_OVER());
+    c.replica.write([figure(rid(A, 1), L1, 'W')]);
+    c.connection.sendWaiting();
+    c.transport.tell(refusal(1));
+    c.timersOf(0)[0]?.task();
+    await c.welcome(2);
+    await until(() => c.connection.status === 'online');
+    if (closes) c.connection.close();
+    c.connection.connect();
+    await c.welcome(3);
+    await until(() => c.connection.status === 'online');
+    c.transport.tell(refusal(1));
+    expect(c.replica.writer).toBe(A);
+    // Closed in place of the connection that would try again, it begins anew too
+    c.connection.close();
+    c.connection.connect();
+    await c.welcome(4);
+    await until(() => c.connection.status === 'online');
+    c.transport.tell(refusal(1));
+    expect(c.replica.writer).toBe(A);
+  });
+});
+
 describe('the records folded by a connection', () => {
   it('are those left a second after the last batch, and none once another batch came', async () => {
     const c = await handClient(NEVER_OVER());
@@ -229,5 +354,76 @@ describe('the records folded by a connection', () => {
     for (const { task } of c.timersOf(1000)) task();
     await idle();
     expect(c.confirmed().unfoldedCount).toBe(5);
+  });
+
+  it('are left as they are when a listener closes the connection at the last batch', async () => {
+    const c = await handClient(NEVER_OVER());
+    c.connection.onReceived(() => c.connection.close());
+    c.batches(c.figures(5));
+    expect(c.connection.status).toBe('closed');
+    for (const { task } of c.timersOf(1000)) task();
+    await idle();
+    expect(c.confirmed().unfoldedCount).toBe(5);
+  });
+
+  it('are folded in tasks too while there are more than 8,192, one task posted at a time', async () => {
+    const slicer = slicerOf(4);
+    const c = await handClient(slicer);
+    await idle();
+    let folds = 0;
+    const foldsOfTasks: number[] = [];
+    const fold = vi.spyOn(c.confirmed(), 'foldRecords');
+    const post = slicer.post.bind(slicer);
+    let posted = 0;
+    slicer.post = (task) => {
+      expect(++posted).toBe(1);
+      foldsOfTasks.push(fold.mock.calls.length - folds);
+      folds = fold.mock.calls.length;
+      post(() => {
+        posted--;
+        task();
+      });
+    };
+    c.batches(c.figures(20_000));
+    c.batches(c.figures(1));
+    c.batches(c.figures(1));
+    await until(() => c.replica.confirmed.serial === 4);
+    expect(fold.mock.calls.length).toBeGreaterThan(20);
+    foldsOfTasks.push(fold.mock.calls.length - folds);
+    expect(Math.max(...foldsOfTasks)).toBeLessThanOrEqual(4);
+  });
+
+  it('are left by the task posted for the rest once the connection is closed', async () => {
+    const c = await handClient(slicerOf(4));
+    await idle();
+    c.batches(c.figures(20_000));
+    c.batches(c.figures(1));
+    const left = c.confirmed().unfoldedCount;
+    expect(left).toBeGreaterThan(8192);
+    c.connection.close();
+    await idle(20);
+    expect(c.confirmed().unfoldedCount).toBe(left);
+  });
+
+  it.each([
+    ['folds none of them', () => false],
+    [
+      'throws',
+      () => {
+        throw new Error('no page');
+      },
+    ],
+  ])('do not stop the batches when the state %s', async (_what, foldRecords) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const c = await handClient(NEVER_OVER());
+    vi.spyOn(c.confirmed(), 'foldRecords').mockImplementation(foldRecords);
+    c.batches(c.figures(9000));
+    c.batches(c.figures(1), c.figures(1));
+    expect(c.replica.confirmed.serial).toBe(4);
+    for (const { task } of c.timersOf(1000)) task();
+    expect(c.connection.stall).toBeNull();
+    // Told once
+    expect(error.mock.calls.length).toBeLessThanOrEqual(1);
+    error.mockRestore();
   });
 });

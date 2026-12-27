@@ -1047,6 +1047,16 @@ describe('the files of the blocks of a snapshot', () => {
     expect(b.replica.confirmed.getRecord(rid(A, 2))).toBeDefined();
     b.connection.connect();
     await settle(server, a, b);
+    // A listener told of it that connects again is not closed
+    server.snapshot = null;
+    const c = connected(server, C, { blocks: { getRows: () => undefined } });
+    await settle(server, c);
+    c.connection.onError(() => {
+      c.connection.close();
+      c.connection.connect();
+    });
+    server.resetOf(C, { name: 'n1', serial: 1, summaryDigest: '' });
+    await settle(server, a, c);
   });
 
   it('a file of a block that cannot be read ends the connection, which opens again', async () => {

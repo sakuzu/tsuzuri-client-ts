@@ -221,11 +221,12 @@ function createClient({ createSocket, ...options }: ClientOptions) {
 ```
 
 Every program needs these listeners. The history follows the batches as they come, and an edit that
-was refused must leave it, and the screen. When the sequencer says that the writer id is in use, the
-connection opens again under the same id once, since what holds it is most often its own connection
-before. When it is refused again, it takes a new id by itself: the records of the edits without a
-serial get new ids, and the numbers of new records go on from where the change left them. The undo
-steps are lost when the id collided with that of another writer.
+was refused must leave it, and the screen. When the sequencer refuses a batch as its writer id is in
+use, the connection opens again under the same id once, since what holds it is most often its own
+connection before. When it is refused again, or another connection takes the id over, it takes a new
+id by itself: the records of the edits without a serial get new ids, and the numbers of new records
+go on from where the change left them. The undo steps are lost when the id collided with that of
+another writer.
 
 The package has no server. For your program, you write a sequencer that speaks
 [the messages of the protocol](https://github.com/sakuzu/tsuzuri/blob/main/spec/protocol.md#11-connection)

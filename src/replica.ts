@@ -439,6 +439,17 @@ let giveRules: (replica: Replica, make: (confirmed: RulesState) => ReplicaRules)
 /** How many times a replica was reset, for the history */
 export let resetsOf: (replica: Replica) => number;
 
+/**
+ * Keeps a waiting batch of the present writer id as accepted at a serial the confirmed state is to
+ * reach ({@link Replica.accept}), without applying it though the serial be the next
+ */
+export let keepAsAccepted: (
+  replica: Replica,
+  batchNumber: number,
+  serial: number,
+  stamps?: AcceptedStamps,
+) => void;
+
 /** Shows the batches that wait of a replica again whole ({@link showWaitingAgain}) */
 let showAgain: (replica: Replica) => void;
 
@@ -531,6 +542,10 @@ export class Replica {
     giveRules = (replica, make) => replica.#useRules(make);
     showAgain = (replica) => replica.#showWaiting();
     resetsOf = (replica) => replica.#resets;
+    keepAsAccepted = (replica, batchNumber, serial, stamps) => {
+      const w = replica.#waiting[replica.#placeOf(batchNumber)];
+      if (w) replica.#keepAsAccepted(w, serial, stamps ?? w.stamps);
+    };
   }
 
   /**
@@ -688,11 +703,15 @@ export class Replica {
     if (serial === this.#confirmed.serial + 1 && this.#rules?.heldBack?.() === undefined) {
       return { received: this.receive({ ...told, ...w.batch, serial }) };
     }
+    this.#keepAsAccepted(w, serial, told);
+    return {};
+  }
+
+  #keepAsAccepted(w: Waiting, serial: number, stamps: AcceptedStamps | undefined): void {
     w.sent = true;
     w.accepted = serial;
-    if (told) w.stamps = told;
+    if (stamps) w.stamps = stamps;
     this.#noteAccepted(w.batch);
-    return {};
   }
 
   /** Notes that the sequencer took a batch of this instance: its writer id, and its attaches */

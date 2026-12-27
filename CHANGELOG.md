@@ -32,6 +32,8 @@ It changes:
 - A `Connection` told to open a snapshot, whose store of blocks has no `readFiles`, tells one error
   of the code `environment` and closes. Before, it asked again and again without an end, and held
   the thread
+- A batch the sequencer took while an earlier one waited (for a block, say) is no longer made again
+  under a new writer id when the writer id changes: the document got it twice
 - `MessageSequencer` of `@sakuzu/tsuzuri-client/testing` passes on the presences that follow a batch
   it refused and then took
 - It needs `@sakuzu/tabane` 1.1.0

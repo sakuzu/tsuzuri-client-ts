@@ -26,7 +26,8 @@
  *   (`dropAdopted`)
  * - A refusal of the writer id (`collision`: another instance sent other batches under it;
  *   `writerInUse`: another connection holds it) makes the waiting batches again under a new writer
- *   id, and connects again with it
+ *   id, and connects again with it. The first `writerInUse` in a row only connects again under the
+ *   same writer id: its connection before most often holds it, which the sequencer then closed
  * - The blocks the batches attach are fetched as the batches come, and a batch is applied once its
  *   blocks are held (`block-gate.ts`), whether it comes with its serial or an acceptance applies it
  *   (an own batch, or one adopted): the batches after it wait for it, and a block that cannot be
@@ -88,18 +89,20 @@ import { TsuzuriError } from './errors.js';
 import { generateClientWriterId } from './ids.js';
 import type { LocalBatchKey, LocalBatchStore } from './local-batch-store.js';
 import type { FollowedBatch, Presence, PresenceLink } from './presence.js';
-import type {
-  AcceptedStamps,
-  AlreadyConfirmedBatch,
-  FailedBatchReason,
-  ReceivedBatch,
-  RefusalReason,
-  Replica,
-  Reshown,
-  WriterChange,
+import {
+  type AcceptedStamps,
+  type AlreadyConfirmedBatch,
+  type FailedBatchReason,
+  keepAsAccepted,
+  type ReceivedBatch,
+  type RefusalReason,
+  type Replica,
+  type Reshown,
+  type WriterChange,
 } from './replica.js';
 import { extensionsOf } from './schema.js';
 import { readSnapshot, type Snapshot, sharedBlocksOf } from './snapshot.js';
+import type { RulesState } from './store.js';
 import { readStoreBlockInTasks } from './store-files.js';
 import { type TaskSlicer, taskSlicer } from './task-slicer.js';
 import { DEFAULT_TIMEOUT_MS, withinReach } from './time-limit.js';
@@ -544,6 +547,8 @@ export class Connection {
   #goesOnLater = false;
   /** The number of the last wait before the records left are folded: one more ends those before */
   #foldTurn = 0;
+  /** The confirmed state whose records could not be folded (`foldRecords` threw): they are left */
+  #unfoldable: RulesState | null = null;
   /** Whether the next presence sent again follows the batches made again under a new writer id */
   #remade = false;
   /**
@@ -859,6 +864,7 @@ export class Connection {
       this.#attempt = 0;
       this.#after = 0;
       this.#foldTurn++;
+      this.#triesSameWriter = false;
       this.#options.transport.close();
       // Told once closed: a listener may connect it again, and the presence is told all the same
       this.#setStatus('closed');
@@ -989,6 +995,8 @@ export class Connection {
       return;
     }
     const session = ++this.#session;
+    this.#sameWriterAgain = this.#triesSameWriter;
+    this.#triesSameWriter = false;
     // A document the connection before was opening is left (a connect came meanwhile)
     if (!this.#leave()) return;
     // The table of the writers of the sequencer starts again with each transport, as its codec
@@ -1605,7 +1613,7 @@ export class Connection {
     this.#keep();
     this.#catchUp();
     this.#fillGap();
-    if (applied) this.#foldLater();
+    if (applied && this.#status !== 'closed') this.#foldLater();
   }
 
   /**
@@ -1626,28 +1634,46 @@ export class Connection {
 
   /** The number of the records of the confirmed state that wait to be folded into columns */
   get #unfolded(): number {
-    return this.#replica.confirmed.unfoldedCount ?? 0;
+    const { confirmed } = this.#replica;
+    return confirmed === this.#unfoldable ? 0 : (confirmed.unfoldedCount ?? 0);
   }
 
   /** Folds a page of records: whether it left fewer to fold, or more are to be */
   #foldPage(): boolean {
     const before = this.#unfolded;
-    const more = this.#replica.confirmed.foldRecords?.(this.#replica.schema) ?? false;
-    return more || this.#unfolded < before;
+    return this.#foldOnce() || this.#unfolded < before;
+  }
+
+  /** Folds a page of records: whether more are to be. The document goes on when a state throws */
+  #foldOnce(): boolean {
+    const { confirmed, schema } = this.#replica;
+    try {
+      return confirmed.foldRecords?.(schema) ?? false;
+    } catch (error) {
+      this.#unfoldable = confirmed;
+      console.error('The records of the document cannot be folded:', error);
+      return false;
+    }
   }
 
   /** Folds the records left once no batch was applied for a while */
   #foldLater(): void {
     const turn = ++this.#foldTurn;
     if (this.#unfolded === 0) return;
-    this.#setTimer(() => this.#foldRest(turn), FOLD_AFTER);
+    const task = () => this.#foldRest(turn);
+    if (this.#options.setTimer) {
+      this.#options.setTimer(task, FOLD_AFTER);
+      return;
+    }
+    // A process of Node does not wait for it: nothing is lost when the records are not folded
+    const timer = setTimeout(task, FOLD_AFTER) as number | { unref?(): void };
+    if (typeof timer === 'object') timer.unref?.();
   }
 
   /** Folds the records left, until a batch is applied or the connection is closed */
   #foldRest(turn: number): void {
-    if (this.#foldTurn !== turn) return;
-    const { confirmed, schema } = this.#replica;
-    while (!this.#slicer.isOver) if (!confirmed.foldRecords?.(schema)) return;
+    if (this.#foldTurn !== turn || this.#unfolded === 0) return;
+    while (!this.#slicer.isOver) if (!this.#foldOnce()) return;
     this.#slicer.post(() => this.#foldRest(turn));
   }
 
@@ -2062,6 +2088,29 @@ export class Connection {
   }
 
   /**
+   * Keeps the batches of the writer that what is due gives a serial already as accepted: what is due
+   * waits for another task or for a block, and is forgotten as the connection ends. They come again
+   * with their serials, and made again under another writer id they would be there twice
+   */
+  #keepAcceptedOfDue(): AlreadyConfirmedBatch[] {
+    const { writer, confirmed } = this.#replica;
+    const served = this.#dueWithSerial();
+    const already: AlreadyConfirmedBatch[] = [];
+    for (const [serial, due] of this.#due) {
+      const { writer: of, batchNumber } = 'accepted' in due ? due.accepted : due.batch;
+      if (of !== writer || !served.has(batchKey(of, batchNumber))) continue;
+      if (serial > confirmed.serial) {
+        const stamps = 'accepted' in due ? due.accepted.stamps : undefined;
+        keepAsAccepted(this.#replica, batchNumber, serial, stamps);
+        continue;
+      }
+      const held = this.#replica.dropConfirmed(batchNumber);
+      if (held) already.push(held);
+    }
+    return already;
+  }
+
+  /**
    * Makes the waiting batches again under a new writer id. The local store is given the change in
    * one call when it takes one (`LocalBatchStore.changeWriter`), the batches kept for the writer
    * before it put first
@@ -2072,6 +2121,7 @@ export class Connection {
       this.#failedLeave();
       this.#keepFailed(store);
     }
+    const already = this.#keepAcceptedOfDue();
     const before = this.#replica.waiting;
     const change = this.#replica.changeWriter(generateClientWriterId(), { reason });
     if (store) this.#keepChange(store, before, change);
@@ -2079,6 +2129,9 @@ export class Connection {
     this.#remade = change.batches.length > 0;
     this.#keep();
     return this.#tell(() => {
+      for (const confirmed of already) {
+        for (const listener of [...this.#alreadyConfirmedListeners]) listener(confirmed);
+      }
       for (const listener of [...this.#writerListeners]) listener(change);
     });
   }
@@ -2145,8 +2198,6 @@ export class Connection {
   #endSession(): Abandon | null {
     this.#session++;
     this.#due.clear();
-    this.#sameWriterAgain = this.#triesSameWriter;
-    this.#triesSameWriter = false;
     return this.#endOpening();
   }
 
