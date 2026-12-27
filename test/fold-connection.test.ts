@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Batch, Operation, SequencedBatch } from '../src/batch.js';
 import { Connection } from '../src/connection.js';
+import { Presence } from '../src/presence.js';
 import { Replica } from '../src/replica.js';
 import type { MemoryRulesState } from '../src/store.js';
 import { summarize, summaryDigest } from '../src/summary.js';
@@ -54,9 +55,14 @@ async function handClient(slicer: TaskSlicer) {
   const replica = new Replica({ schema: DRAWING, writer: A });
   const transport = new HandTransport();
   const timers: { readonly task: () => void; readonly ms: number }[] = [];
+  const presence = new Presence({
+    getConfirmedSerial: () => replica.confirmed.serial,
+    getWriter: () => replica.writer,
+  });
   const connection = new Connection({
     replica,
     transport,
+    presence,
     document: DOCUMENT,
     getCredential: () => 'token',
     slicer,
@@ -123,6 +129,7 @@ async function handClient(slicer: TaskSlicer) {
   return {
     replica,
     connection,
+    presence,
     transport,
     timers,
     batches,
@@ -413,6 +420,95 @@ describe('a batch whose serial was told, once the writer id changes', () => {
       c.connection.close();
     },
   );
+
+  it('is taken from the log though an earlier batch was refused as a collision', async () => {
+    const c = await handClient(NEVER_OVER());
+    const other: Batch = {
+      writer: A,
+      batchNumber: 1,
+      seen: 0,
+      purpose: 'edit',
+      operations: [figure(rid(A, 7), L1, 'Z')],
+    };
+    c.replica.write([figure(rid(A, 1), L1, 'W')]);
+    c.replica.write([figure(rid(A, 2), L1, 'X')]);
+    c.connection.sendWaiting();
+    const second = c.replica.waiting[1] as Batch;
+    // The sequencer holds another first batch, and takes the second one
+    c.transport.tell({
+      type: 'refused',
+      writer: A,
+      batchNumber: 1,
+      retryable: false,
+      reason: 'collision',
+    });
+    c.accept(other);
+    c.accept(second);
+    again(c);
+    await c.welcome(2);
+    await until(() => c.connection.status === 'online');
+    const { writer } = c.replica;
+    expect(writer).not.toBe(A);
+    expect(c.replica.waiting.map((b) => [b.writer, b.batchNumber])).toEqual([[writer, 1]]);
+    const own = [...c.replica.shown.listRecordIds()].filter((id) => !id.startsWith(S));
+    expect(own.filter((id) => id !== L1).sort()).toEqual(
+      [rid(A, 2), rid(A, 7), rid(writer, 1)].sort(),
+    );
+    c.connection.close();
+  });
+
+  it('keeps its writer id on the connection that lost it, caught up again by a reset', async () => {
+    const c = await handClient(NEVER_OVER());
+    c.replica.write([figure(rid(A, 1), L1, 'W')]);
+    c.connection.sendWaiting();
+    const sent = c.transport.sent.length;
+    c.transport.tell(inUse);
+    c.transport.tell({ type: 'reset', snapshot: null });
+    await until(() => c.connection.status === 'online');
+    expect(c.replica.writer).toBe(A);
+    expect(c.transport.sent.slice(sent).filter((m) => m.type === 'batch')).toMatchObject([
+      { writer: A, batchNumber: 1 },
+    ]);
+    c.connection.close();
+  });
+
+  it('shows the presence of the instance that holds the writer id meanwhile', async () => {
+    const c = await handClient(NEVER_OVER());
+    c.transport.tell(inUse);
+    c.transport.listener?.onClose(1000, '');
+    again(c);
+    // It is not caught up: the document is ahead of what came
+    c.batches(c.figures(1));
+    const tell = c.transport.tell.bind(c.transport);
+    c.transport.tell = (m) => {
+      if (m.type !== 'batches') tell(m);
+    };
+    await c.welcome(2);
+    expect(c.connection.status).toBe('catchingUp');
+    expect(c.replica.writer).toBe(A);
+    c.transport.tell({ type: 'presence', writer: A, state: { cursor: [1, 1] }, drags: {} });
+    expect([...c.presence.listOthers().keys()]).toEqual([A]);
+    c.connection.close();
+  });
+
+  it('is applied when its acceptance comes again after the batch itself, once reset', async () => {
+    const c = await handClient(slicerOf(5));
+    await idle();
+    c.batches(...Array.from({ length: 8 }, () => c.figures(1)));
+    c.replica.write([figure(rid(A, 1), L1, 'W')]);
+    c.connection.sendWaiting();
+    c.accept(c.replica.waiting[0] as Batch);
+    await until(() => c.replica.confirmed.serial === 10);
+    expect(c.replica.waiting).toEqual([]);
+    c.transport.tell({ type: 'reset', snapshot: null });
+    await until(() => c.replica.confirmed.serial === 0);
+    c.transport.tell({ type: 'batches', batches: c.log });
+    expect(c.replica.confirmed.serial).toBeLessThan(10);
+    c.transport.tell({ type: 'accepted', writer: A, batchNumber: 1, serial: 10 });
+    await until(() => c.replica.confirmed.serial === 10);
+    expect(c.replica.confirmed.getRecord(rid(A, 1))?.deleted).toBe(false);
+    c.connection.close();
+  });
 
   it('has the reason of a collision when the next writer id is in use before it is taken', async () => {
     const c = await handClient(NEVER_OVER());

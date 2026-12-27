@@ -556,6 +556,8 @@ export class Connection {
    * under the writer id before comes with the others, and waits no more. Null for none
    */
   #nextWriter: { readonly writer: string; readonly reason: WriterChangeReason } | null = null;
+  /** The writer id the hello of the last connection named */
+  #named: string | null = null;
   /** Whether the next presence sent again follows the batches made again under a new writer id */
   #remade = false;
   /**
@@ -1044,6 +1046,7 @@ export class Connection {
   }
 
   #hello(credential: string): void {
+    this.#named = this.#nextWriter?.writer ?? this.#replica.writer;
     this.#attempt = 0;
     this.#due.clear();
     this.#sent.clear();
@@ -1058,7 +1061,7 @@ export class Connection {
       type: 'hello',
       protocol: PROTOCOL,
       document: this.#options.document,
-      writer: this.#nextWriter?.writer ?? this.#replica.writer,
+      writer: this.#named,
       ...(adopt.length > 0 && { adopt }),
       seen: this.#replica.confirmed.serial,
       schema: { name: schema.name, version: schema.version },
@@ -1125,7 +1128,8 @@ export class Connection {
         };
         const serial = m.serial as number;
         const due: Due = { accepted };
-        this.#due.set(serial, due);
+        // The batch itself may have come before, with the others of the log
+        if (!this.#due.has(serial)) this.#due.set(serial, due);
         // The blocks its batch attaches are fetched now, before its turn, as for those of
         // `batches`: not for a serial passed (a snapshot being opened holds it, or it is old),
         // whose batch is not applied
@@ -1275,6 +1279,7 @@ export class Connection {
         this.#options.transport.send(message);
       },
       getFollowed: () => this.#followed(),
+      getWriter: () => this.#named ?? this.#replica.writer,
     };
   }
 
@@ -1996,7 +2001,9 @@ export class Connection {
     if (this.#replica.confirmed.serial < this.#target) return;
     // The hello is answered: a gap that follows is asked for, also at the serial it named
     if (this.#asked?.to === null) this.#asked = null;
-    if (this.#nextWriter && this.#changeWriter(this.#nextWriter) !== 'same') return;
+    // Not on the connection that lost the writer id before: what it sent may be in the log still
+    const next = this.#nextWriter;
+    if (next && next.writer === this.#named && this.#changeWriter(next) !== 'same') return;
     // What follows is left when a listener closed or connected it: the presence that waits for the
     // batches made again stays marked to be sent once online
     if (this.#setStatus('online') !== 'same') return;

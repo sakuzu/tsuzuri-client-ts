@@ -1026,7 +1026,7 @@ export class Replica {
 
   /**
    * Applies a batch with its serial. A batch of the writer id of this instance is its own only when
-   * it is the first waiting batch with the same digest: one of another digest is a
+   * the waiting batch of its number has the same digest: one of another digest is a
    * batch of another instance that shares the writer id, applied as a batch of another writer
    * (the protocol, section 11.5), and so is one that left the waiting batches before a reset
    * (the protocol, section 12)
@@ -1146,12 +1146,16 @@ export class Replica {
     );
   }
 
+  /**
+   * One that waited before it waits still: the sequencer refused it, and its refusal was lost or is
+   * answered once the replica caught up (a `collision`, the protocol, section 11.5)
+   */
   #receiveOwn(b: SequencedBatch): ReceivedBatch {
-    const first = this.#waiting[0];
-    if (!first || this.#placeOf(b.batchNumber) !== 0) {
+    const at = this.#placeOf(b.batchNumber);
+    if (at < 0) {
       throw new TsuzuriError('outOfOrder', `the own batch ${b.batchNumber} out of order`);
     }
-    return this.#receiveWaiting(0, b);
+    return this.#receiveWaiting(at, b);
   }
 
   /** Applies a waiting batch of this instance with its serial, and takes it out of the waiting ones */

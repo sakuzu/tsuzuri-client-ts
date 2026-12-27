@@ -76,6 +76,11 @@ export interface PresenceLink {
    * are sent first); null when it made none, or holds it back
    */
   getFollowed(): FollowedBatch | null;
+  /**
+   * The writer id the connection named: that of the replica, or the one it is to take once it
+   * caught up. A presence of it is left ({@link PresenceOptions.getWriter} when omitted)
+   */
+  getWriter?(): string;
 }
 
 /** What the sequencer tells of presence when the connection opens (its welcome) */
@@ -266,7 +271,8 @@ export class Presence {
   /** A message of presence came */
   receive(m: Message): void {
     const writer = m.writer;
-    if (typeof writer !== 'string' || writer === this.#options.getWriter()) return;
+    const own = this.#link?.getWriter?.() ?? this.#options.getWriter();
+    if (typeof writer !== 'string' || writer === own) return;
     const entry: Waiting = {
       serial: typeof m.serial === 'number' ? m.serial : 0,
       whole: m.whole === true,

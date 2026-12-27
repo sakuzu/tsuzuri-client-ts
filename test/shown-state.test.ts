@@ -155,14 +155,14 @@ describe('an answer after a change of the writer id', () => {
     expect(a.waiting).toEqual([]);
   });
 
-  it('is of the first batch that waits only', () => {
+  it('is of the batch of its writer id and number, though an earlier one waits', () => {
     const { a } = two(0);
     const first = a.write([group(recordId(A, 1))]);
     a.accept(first.batchNumber, 5);
     a.write([group(recordId(A, 2))]);
     const [second] = a.changeWriter('1DDDDDDDDDDDD').batches as [Batch];
-    expect(() => a.receive({ ...second, serial: 1 })).toThrow('out of order');
-    expect(a.waiting).toEqual([first, second]);
+    expect(a.receive({ ...second, serial: 2 }).own).toBe(true);
+    expect(a.waiting).toEqual([first]);
   });
 
   it('and what a history takes in', () => {

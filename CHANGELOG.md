@@ -38,6 +38,8 @@ It changes:
   not applied yet
 - An undo or a redo after a change of the writer id takes back the batch it is of, also when a batch
   of the writer id before had the same number
+- `Replica.receive` takes an own batch though one that waited before it waits still: the sequencer
+  may have refused that one. Before, it threw, and the connection stopped
 - `MessageSequencer` of `@sakuzu/tsuzuri-client/testing` passes on the presences that follow a batch
   it refused and then took
 - It needs `@sakuzu/tabane` 1.1.0

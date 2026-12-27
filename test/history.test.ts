@@ -553,6 +553,61 @@ describe('a new writer id', () => {
       expect(shown()).toBe(false);
     });
 
+    it('redoes the steps dropped before they were sent, but those of what they made', () => {
+      const { clients } = setup(B);
+      const b = clients[0] as MemoryClient;
+      b.goOffline();
+      const [kept, made] = [recordId(B, 1), recordId(B, 2)];
+      b.edit([figure(kept, L1, 'V')]);
+      b.replica.takeOutgoing();
+      // An edit of a figure made again, then a figure and an edit of it: all dropped
+      b.edit([{ type: 'set', id: kept, field: 'p.n', value: 1 }]);
+      b.edit([figure(made, L1, 'W')]);
+      b.edit([{ type: 'set', id: made, field: 'p.n', value: 2 }]);
+      expect([b.history.undo(), b.history.undo(), b.history.undo()]).toEqual([
+        'dropped',
+        'dropped',
+        'dropped',
+      ]);
+      expect(change(b, [])).toEqual([1]);
+      expect(b.history.redoStepCount).toBe(1);
+      // The batch made again comes back: it is not taken for the step dropped
+      b.goOnline();
+      b.receive();
+      expect(b.history.redo()).toBeTypeOf('number');
+      expect(b.getShownValue(recordId(D, 1), 'p.n')).toBe(1);
+      expect(b.history.redo()).toBeNull();
+      b.history.undo();
+      expect(b.getShownValue(recordId(D, 1), 'p.n')).toBeUndefined();
+      b.history.undo();
+      expect(live(b, recordId(D, 1))).toBe(false);
+    });
+
+    it('puts back the marks of both parts of a step cut in two, its undo refused', () => {
+      const { clients } = setup(A, B);
+      const [a, b] = clients as [MemoryClient, MemoryClient];
+      a.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.1 }]);
+      a.send();
+      const ids = [recordId(B, 1), recordId(B, 2)] as const;
+      b.edit([figure(ids[0], L1, 'V')]);
+      b.history.edit([figure(ids[1], L1, 'W')], 'edit', { join: true });
+      b.replica.takeOutgoing();
+      expect(b.history.undoStepCount).toBe(1);
+      expect(b.history.undo()).toBeTypeOf('number');
+      a.sequencer.submit(b.replica.waiting[0] as Batch);
+      const made = change(b, [3]);
+      expect(made).toEqual([1, 2]);
+      const second = recordId(D, 1);
+      // The undo is refused for good: both figures are shown again
+      b.replica.takeOutgoing();
+      b.replica.refuse(2, false, 'invalid');
+      b.history.forgetBatch(2);
+      expect([live(b, ids[0]), live(b, second)]).toEqual([true, true]);
+      while (b.history.canRedo) b.history.redo();
+      while (b.history.canUndo) b.history.undo();
+      expect([live(b, ids[0]), live(b, second)]).toEqual([false, false]);
+    });
+
     it('takes the marks of an undo from the batch of its writer id', () => {
       const { clients } = setup(A, B);
       const [a, b] = clients as [MemoryClient, MemoryClient];
