@@ -26,8 +26,10 @@
  *   (`dropAdopted`)
  * - A refusal of the writer id (`collision`: another instance sent other batches under it;
  *   `writerInUse`: another connection holds it) connects again with a new writer id, and once
- *   caught up makes the batches that wait still again under it. The first `writerInUse` in a row only connects again under the
- *   same writer id: its connection before most often holds it, which the sequencer then closed
+ *   caught up makes the batches that wait still again under it. The first `writerInUse` in a row
+ *   only connects again under the same writer id: its connection before most often holds it, which
+ *   the sequencer then closed. A batch another instance wrote under the writer id, seen once caught
+ *   up, does as a `collision` before anything is sent
  * - The blocks the batches attach are fetched as the batches come, and a batch is applied once its
  *   blocks are held (`block-gate.ts`), whether it comes with its serial or an acceptance applies it
  *   (an own batch, or one adopted): the batches after it wait for it, and a block that cannot be
@@ -93,11 +95,11 @@ import {
   type AcceptedStamps,
   type AlreadyConfirmedBatch,
   type FailedBatchReason,
-  leaveWriter,
   type ReceivedBatch,
   type RefusalReason,
   type Replica,
   type Reshown,
+  sharesWriter,
   type WriterChange,
   type WriterChangeReason,
 } from './replica.js';
@@ -1997,8 +1999,10 @@ export class Connection {
 
   /** Once the replica has the serial of the welcome, the batches of the writer are sent */
   #catchUp(): void {
-    if (this.#status !== 'catchingUp' || this.#opening !== null) return;
+    if (this.#opening !== null) return;
+    if (this.#status !== 'catchingUp' && this.#status !== 'online') return;
     if (this.#replica.confirmed.serial < this.#target) return;
+    if (this.#leaveShared() || this.#status === 'online') return;
     // The hello is answered: a gap that follows is asked for, also at the serial it named
     if (this.#asked?.to === null) this.#asked = null;
     // Not on the connection that lost the writer id before: what it sent may be in the log still
@@ -2112,7 +2116,19 @@ export class Connection {
       writer: generateClientWriterId(),
       reason: collided ? 'collision' : reason,
     };
-    leaveWriter(this.#replica);
+  }
+
+  /**
+   * Leaves the writer id when the batches received show that another instance writes under it: as
+   * after a `collision`, but before a batch is sent under it. The sequencer would take the later
+   * ones though it refuses the first. Returns whether the connection ended for it
+   */
+  #leaveShared(): boolean {
+    if (this.#nextWriter || !sharesWriter(this.#replica)) return false;
+    this.#leaveWriter('collision');
+    this.#ended(this.#session, 0);
+    this.#options.transport.close();
+    return true;
   }
 
   /**
@@ -2122,6 +2138,8 @@ export class Connection {
    */
   #changeWriter({ writer, reason }: { writer: string; reason: WriterChangeReason }): Told {
     this.#nextWriter = null;
+    // Another instance wrote under it, though the connection was told it is in use only
+    if (sharesWriter(this.#replica)) reason = 'collision';
     const store = this.#options.localBatches;
     if (store) {
       this.#failedLeave();

@@ -1047,23 +1047,51 @@ export class UndoHistory {
     const part = step.parts[0] as Part;
     const writer = this.replica.writer;
     const { spread } = part;
+    const number = this.replica.nextBatchNumber;
+    const remap = this.#renumbering(writer, part.batch, number);
+    const operations = remap(part.operations);
     const intents = this.#intents(
-      part.operations,
+      operations,
       this.replica.shown,
-      { writer, batchNumber: this.replica.nextBatchNumber },
+      { writer, batchNumber: number },
       { spread },
     );
-    const { batchNumber: batch } = this.replica.write(part.operations, step.purpose);
+    const { batchNumber: batch } = this.replica.write(operations, step.purpose);
     const again = newStep(
       writer,
-      [this.#part(batch, part.operations, spread, intents)],
+      [this.#part(batch, operations, spread, intents)],
       step.purpose,
       this.#keys,
       step.order,
       step.tag,
     );
     to.push(again);
+    // The steps dropped before it name what it made by its number
+    for (const s of this.#redo) {
+      if (!s.dropped || s.writer !== writer) continue;
+      s.parts = s.parts.map((p) => ({ ...p, operations: remap(p.operations) }));
+    }
     return batch;
+  }
+
+  /**
+   * Gives operations the new number of a batch dropped and made again: the ids of the elements and
+   * the characters it made, and the conditions on it, name its number
+   */
+  #renumbering(writer: string, before: number, after: number) {
+    // A step dropped under a writer id before made none (its batch is 0 here, the number the
+    // elements of the rows of an attach have: `changeWriter`)
+    if (before === 0) return (operations: readonly Operation[]) => operations;
+    const map: IdMap = {
+      records: new Map(),
+      batches: new Map([[batchKey(writer, before), { writer, batchNumber: after }]]),
+    };
+    return (operations: readonly Operation[]) => operations.map((op) => this.#remap(op, map));
+  }
+
+  /** An operation with the ids a map makes again */
+  #remap(op: Operation, map: IdMap): Operation {
+    return this.#naming ? this.#naming.remap(op, map) : remapOperation(op, map);
   }
 
   /** What an undo or a redo of a step reads of it before it is written */
@@ -1333,7 +1361,12 @@ export class UndoHistory {
     // A batch accepted before the writer id changed keeps the writer id and the number it had: one
     // of the batches made again has the same number
     const { writer, batchNumber: n } = r.batch;
-    const madeOver = r.own && writer === this.replica.writer && n >= this.#sameFrom;
+    // It was made over the batches before it: one that waits still has no serial before this one
+    const madeOver =
+      r.own &&
+      writer === this.replica.writer &&
+      n >= this.#sameFrom &&
+      !this.replica.waiting.some((b) => b.writer === writer && b.batchNumber < n);
     if (!asShown || r.applied.skipped) this.#sameFrom = this.replica.nextBatchNumber;
     if (!r.own) {
       const whole = (op: Operation) => op.type === 'replace' || op.type === 'migrate';
@@ -1485,7 +1518,7 @@ export class UndoHistory {
     };
     const gone = new Set(change.failed.map((f) => f.batch.batchNumber));
     const naming = this.#naming;
-    const remapOp = (op: Operation) => (naming ? naming.remap(op, map) : remapOperation(op, map));
+    const remapOp = (op: Operation) => this.#remap(op, map);
     // A key of a target taken back by naming the step: its records and elements made again
     const remapKey = (key: string): string =>
       naming ? naming.remapKey(key, change.recordIds, map) : key;
@@ -1572,10 +1605,19 @@ export class UndoHistory {
     // A batch dropped before it was sent is made again by a redo. What it made has ids of the writer
     // id before, and none under the new one: its step is forgotten, and those that name it
     const dropped = (s: Step) => s.dropped && s.writer === change.previous;
-    for (const s of this.#redo.filter(dropped)) {
+    const steps = this.#redo.filter(dropped);
+    const lost = {
+      writers: new Set([change.previous, change.writer]),
+      batches: new Set(
+        [...gone, ...steps.flatMap((s) => s.parts.map((p) => p.batch))].map((n) =>
+          batchKey(change.previous, n),
+        ),
+      ),
+    };
+    for (const s of steps) {
       const part = s.parts[0] as Part;
       const operations = part.operations.map(remapOp);
-      if (namesLost(operations, change.previous, part.batch, this.replica.shown)) continue;
+      if (namesLost(operations, lost, this.replica.shown)) continue;
       s.writer = change.writer;
       // Of no batch: a number of the writer id before may be that of a batch of the new one
       s.parts = [this.#part(0, operations, part.spread, [...part.intents].map(remapIntent))];
@@ -2955,18 +2997,23 @@ function intentKey(it: Intent, keys: TargetKeys): TargetKey | null {
 }
 
 /**
- * Whether a value names a record of a writer id that a state does not hold, or an element of a batch
- * of it, at any depth
+ * Whether a value names, at any depth, a record of one of some writer ids that a state does not
+ * hold, or an element of one of some batches (`batchKey`)
  */
-function namesLost(v: unknown, writer: string, batch: number, state: RulesState): boolean {
+function namesLost(
+  v: unknown,
+  lost: { readonly writers: ReadonlySet<string>; readonly batches: ReadonlySet<string> },
+  state: RulesState,
+): boolean {
   if (typeof v === 'string') {
     const element = parseElementId(v);
-    if (element) return element.writer === writer && element.batchNumber === batch;
-    return parseRecordId(v)?.writer === writer && !state.getRecord(v);
+    if (element) return lost.batches.has(batchKey(element.writer, element.batchNumber));
+    const record = parseRecordId(v);
+    return record !== null && lost.writers.has(record.writer) && !state.getRecord(v);
   }
   if (v === null || typeof v !== 'object') return false;
   const inner = v instanceof Reference ? [v.id] : Object.values(v);
-  return inner.some((x) => namesLost(x, writer, batch, state));
+  return inner.some((x) => namesLost(x, lost, state));
 }
 
 /** The records operations make */

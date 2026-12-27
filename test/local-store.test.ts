@@ -521,11 +521,16 @@ describe('the local store of a connection', () => {
     expect(c.settled.map(told)).toEqual([[`${C}/1`, 'failed', 'missing']]);
     expect(c.store.of(adopted)).toEqual([`putFailed ${C}/1 missing`]);
     expect(c.connection.adoptedWaitingCount).toBe(0);
-    // A batch of the writer out of order is due after the acceptance: the replica throws at it,
-    // and the connection stops there, before the end of the batches due
+    // The replica throws at the batch due after the acceptance: the connection stops there, before
+    // the end of the batches due
+    const receive = c.replica.receive.bind(c.replica);
+    c.replica.receive = (b) => {
+      if (b.serial === 4) throw new TsuzuriError('invalidInput', 'not taken');
+      return receive(b);
+    };
     c.transport.tell({
       type: 'batches',
-      batches: [sequenced(A, 5, 4, [figure(rid(A, 5), L1, 'X')])] as unknown as Value,
+      batches: [sequenced(B, 5, 4, [figure(rid(B, 5), L1, 'X')])] as unknown as Value,
     });
     expect(() =>
       c.transport.tell({ type: 'accepted', writer: A, batchNumber: 2, serial: 3 }),

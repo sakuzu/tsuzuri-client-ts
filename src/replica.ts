@@ -271,8 +271,9 @@ export interface FailedBatch {
 
 /**
  * Why a replica makes a new writer id ({@link Replica.changeWriter}): the sequencer refused the one
- * it had because another instance sent other batches under it (`collision`), or because another
- * connection holds it (`writerInUse`)
+ * it had because another instance sent other batches under it (`collision`; the connection need not
+ * wait for the refusal when it is sent such a batch), or because another connection holds it
+ * (`writerInUse`)
  */
 export type WriterChangeReason = 'collision' | 'writerInUse';
 
@@ -440,11 +441,10 @@ let giveRules: (replica: Replica, make: (confirmed: RulesState) => ReplicaRules)
 export let resetsOf: (replica: Replica) => number;
 
 /**
- * Tells a replica that it is to take a new writer id once it caught up (the protocol, section 11.5):
- * another instance may write under the one it has, so a batch of it that does not wait here is of
- * that instance
+ * Whether a replica received a batch another instance wrote under the writer id it has: it is to
+ * take a new one, as after a `collision` (the protocol, section 11.5)
  */
-export let leaveWriter: (replica: Replica) => void;
+export let sharesWriter: (replica: Replica) => boolean;
 
 /** Shows the batches that wait of a replica again whole ({@link showWaitingAgain}) */
 let showAgain: (replica: Replica) => void;
@@ -499,10 +499,8 @@ export class Replica {
   #confirmed: RulesState;
   #shown: ShownRulesState;
   #nextBatch: number;
-  /** The number the next batch of this writer had at the last reset (0 before one) */
-  #resetBatch = 0;
-  /** Whether the replica is to take a new writer id once it caught up ({@link leaveWriter}) */
-  #leavesWriter = false;
+  /** Whether another instance wrote a batch under the writer id of now ({@link sharesWriter}) */
+  #sharesWriter = false;
   /** How many times it was reset */
   #resets = 0;
   /** What the waiting batches read of the tree (null until it is asked for) */
@@ -540,9 +538,7 @@ export class Replica {
     giveRules = (replica, make) => replica.#useRules(make);
     showAgain = (replica) => replica.#showWaiting();
     resetsOf = (replica) => replica.#resets;
-    leaveWriter = (replica) => {
-      replica.#leavesWriter = true;
-    };
+    sharesWriter = (replica) => replica.#sharesWriter;
   }
 
   /**
@@ -1026,10 +1022,9 @@ export class Replica {
 
   /**
    * Applies a batch with its serial. A batch of the writer id of this instance is its own only when
-   * the waiting batch of its number has the same digest: one of another digest is a
-   * batch of another instance that shares the writer id, applied as a batch of another writer
-   * (the protocol, section 11.5), and so is one that left the waiting batches before a reset
-   * (the protocol, section 12)
+   * a waiting batch has its number and its digest. Any other is applied as a batch of another writer:
+   * one of another instance that shares the writer id (the protocol, section 11.5), or one of this
+   * instance that no longer waits and comes back after a reset (the protocol, section 12)
    */
   receive(b: SequencedBatch): ReceivedBatch {
     this.#checkMajor(b);
@@ -1043,7 +1038,16 @@ export class Replica {
         w.batch.batchNumber === b.batchNumber,
     );
     if (accepted >= 0) return this.#receiveWaiting(accepted, b);
-    if (b.writer === this.#writer && this.#isOwn(b)) return this.#receiveOwn(b);
+    if (b.writer === this.#writer) {
+      const at = this.#placeOf(b.batchNumber);
+      // One that waited before it waits still: the sequencer refused it, and its refusal was lost or
+      // is answered once the replica caught up
+      if (at >= 0 && this.#isSame((this.#waiting[at] as Waiting).batch, b)) {
+        return this.#receiveWaiting(at, b);
+      }
+      // This instance made another batch of the number, or none yet: another instance made it
+      if (at >= 0 || b.batchNumber >= this.#nextBatch) this.#sharesWriter = true;
+    }
     return this.#received(b, this.#confirm(b));
   }
 
@@ -1128,34 +1132,13 @@ export class Replica {
     }
   }
 
-  /**
-   * Whether a batch of the writer id of this instance is its own: a waiting batch of its number
-   * with the same digest. A batch of a number this instance had used at the last reset that no
-   * longer waits is not: it comes back with the batches after the snapshot, which are applied
-   * whatever their writer (the protocol, section 12). One of any other number no batch of this
-   * instance waits under is its own, and out of order, but once the writer id is to be left
-   * ({@link leaveWriter}): it is then of the other instance
-   */
-  #isOwn(b: SequencedBatch): boolean {
-    const mine = this.#waiting[this.#placeOf(b.batchNumber)]?.batch;
-    if (!mine) return !this.#leavesWriter && b.batchNumber >= this.#resetBatch;
+  /** Whether a batch received is a waiting one: the same parts, or the same digest */
+  #isSame(mine: Batch, b: SequencedBatch): boolean {
     const members = this.#members;
     return (
       sameParts(mine, b, members) ||
       compareBytes(batchDigest(mine, members), batchDigest(b, members)) === 0
     );
-  }
-
-  /**
-   * One that waited before it waits still: the sequencer refused it, and its refusal was lost or is
-   * answered once the replica caught up (a `collision`, the protocol, section 11.5)
-   */
-  #receiveOwn(b: SequencedBatch): ReceivedBatch {
-    const at = this.#placeOf(b.batchNumber);
-    if (at < 0) {
-      throw new TsuzuriError('outOfOrder', `the own batch ${b.batchNumber} out of order`);
-    }
-    return this.#receiveWaiting(at, b);
   }
 
   /** Applies a waiting batch of this instance with its serial, and takes it out of the waiting ones */
@@ -1182,7 +1165,11 @@ export class Replica {
       ...this.#heldOfRuns(applied.rows),
     ]);
     const blocks = new Set([...first.blocks, ...applied.blocks]);
-    const reshown = this.#remake(records, blocks);
+    // The batches that waited before it come after it now, and may read what it changed
+    const reshown =
+      at > 0 && this.#treeOfWaiting().isReachedBy(applied)
+        ? this.#showAgain(records, blocks)
+        : this.#remake(records, blocks);
     return {
       applied,
       own: true,
@@ -1228,7 +1215,6 @@ export class Replica {
       const at = (this.#waiting[i] as Waiting).accepted;
       if (at !== undefined && at <= confirmed.serial) this.#waiting.splice(i, 1);
     }
-    this.#resetBatch = this.#nextBatch;
     this.#resets++;
     this.#confirmed = confirmed;
     this.#applied = false;
@@ -1482,8 +1468,7 @@ export class Replica {
       }
     }
     this.#nextBatch = number + 1;
-    this.#resetBatch = 0;
-    this.#leavesWriter = false;
+    this.#sharesWriter = false;
     this.failed.push(...failed);
     scratch.clear();
     return {

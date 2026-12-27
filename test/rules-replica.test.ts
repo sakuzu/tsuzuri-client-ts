@@ -289,6 +289,33 @@ describe('a replica with rules that apply batches as the protocol does', () => {
     for (const p of parts) expect(calls.get(p) ?? 0, p).toBeGreaterThan(0);
   });
 
+  it('tells its rules the place of the waiting batch that came, though one waits before it', () => {
+    const places: number[] = [];
+    const o: ReplicaOptions = { schema: DRAWING, writer: A };
+    const replica = new Replica(o);
+    const make = protocolRules(o, true);
+    useReplicaRules(replica, (confirmed) => {
+      const rules = make(confirmed);
+      const remove = rules.remove.bind(rules);
+      rules.remove = (at, applied) => {
+        places.push(at);
+        return remove(at, applied);
+      };
+      return rules;
+    });
+    const layer = (n: number): Operation => ({
+      type: 'create',
+      id: recordId(A, n),
+      kind: 'layer',
+      place: { parent: null, key: `V${n}` },
+    });
+    replica.write([layer(1)]);
+    const second = replica.write([layer(2)]);
+    expect(replica.receive({ ...second, serial: 1 }).own).toBe(true);
+    expect(places).toEqual([1]);
+    expect(replica.shown.getRecord(recordId(A, 1))).toBeDefined();
+  });
+
   it('is taken by a replica that applied no batch only', () => {
     const plain = world(false);
     const c = plain.clients[0] as MemoryClient;

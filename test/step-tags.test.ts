@@ -205,6 +205,22 @@ describe('a tag across the changes of its step', () => {
     syncClients(a, b);
     expect([colorOf(b, X), colorOf(b, Y)]).toEqual(['green', 'green']);
   });
+
+  it('brings back one part only of a step cut in two, its undo not sent', () => {
+    const { a, b, tags, split } = made();
+    a.edit([color(X, 'green')]);
+    const step = tags.lastEdit as StepTag;
+    syncClients(a, b);
+    a.goOffline();
+    a.history.edit([color(Y, 'green')], 'edit', { join: true });
+    a.replica.takeOutgoing();
+    expect(tags.undo(step)?.complete).toBe(true);
+    a.history.changeWriter(a.replica.changeWriter(D, { reason: 'writerInUse' }));
+    expect(split).toHaveLength(1);
+    // The undo that waits took back both parts: it is not dropped to bring back one
+    tags.redo(step);
+    expect([colorOf(a, X), colorOf(a, Y)]).toEqual(['green', 'blue']);
+  });
 });
 
 describe('the steps the history lets go of by itself', () => {
@@ -240,6 +256,17 @@ describe('the steps the history lets go of by itself', () => {
     const change = a.replica.changeWriter(D, { reason: 'writerInUse' });
     expect(change.failed).toHaveLength(1);
     a.history.changeWriter(change);
+    expect(removed).toEqual([[step]]);
+    expect(tags.has(step)).toBe(false);
+  });
+
+  it('tells a step dropped before it was sent that no redo can make again under a new writer id', () => {
+    const { a, tags, removed } = made();
+    a.goOffline();
+    a.edit([figure(recordId(A, 3), L1, 'X')]);
+    const step = tags.lastEdit as StepTag;
+    expect(a.history.undo()).toBe('dropped');
+    a.history.changeWriter(a.replica.changeWriter(D, { reason: 'writerInUse' }));
     expect(removed).toEqual([[step]]);
     expect(tags.has(step)).toBe(false);
   });

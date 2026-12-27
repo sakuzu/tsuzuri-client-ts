@@ -168,8 +168,8 @@ describe('a writer id another connection names', () => {
     await settle(server, old);
     const kept = server.hub.log.at(-1) as Batch & { serial: number };
     expect(kept.writer).toBe(A);
-    // A connection that names the writer again, driven by hand: a fresh replica would read the
-    // batch of its writer it does not wait for as its own out of order
+    // A connection that names the writer again, driven by hand: a fresh replica would take
+    // the batch of its writer for one of another instance, and leave the writer id
     const conn = byHand(server, 'u1', { type: 'hello', writer: A, seen: server.hub.log.length });
     expect(conn.inUse.has(A)).toBe(true);
     const sent: Record<string, Value>[] = [];

@@ -9,9 +9,9 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { type Batch, batchDigest, type Operation } from '../src/batch.js';
-import { TsuzuriError } from '../src/errors.js';
+import { sharesWriter } from '../src/replica.js';
 import { sha256 } from '../src/sha256.js';
-import { MemoryRulesState, type RulesState } from '../src/store.js';
+import type { RulesState } from '../src/store.js';
 import { summarize, summaryDigest } from '../src/summary.js';
 import { MemoryClient, MemorySequencer, syncClients } from '../src/testing.js';
 import { A, B, DRAWING, L1, S, SETTINGS } from './scenarios/common.js';
@@ -173,20 +173,37 @@ describe('the batches of the writer of a replica that no longer wait', () => {
     expect(client.replica.confirmed.getRecord(L1)?.fields.get('name')).toBe('after');
   });
 
-  it('are out of order without a reset', () => {
+  it('are applied as any batch without a reset, the writer id kept', () => {
     const { client, hub } = accepted();
     const serial = client.replica.confirmed.serial + 1;
     const again = { ...(hub.log.at(-1) as Batch), serial };
-    expect(() => client.replica.receive(again)).toThrow(TsuzuriError);
-    expect(() => client.replica.receive(again)).toThrow(/out of order/);
+    expect(client.replica.receive(again).own).toBe(false);
+    expect(client.replica.confirmed.serial).toBe(serial);
+    // It may be of this instance: a batch it made had the number
+    expect(sharesWriter(client.replica)).toBe(false);
+  });
+});
+
+describe('the batches of another instance under the writer id of a replica', () => {
+  it.each([
+    ['a number no batch had yet', 2],
+    ['the number of a waiting batch', 1],
+  ])('tell that it is shared, until it is changed: of %s', (_what, batchNumber) => {
+    const { client, mine, serial } = waiting();
+    const theirs = { ...mine, batchNumber, operations: [VISIBLE] };
+    expect(client.replica.receive({ ...theirs, serial }).own).toBe(false);
+    expect(client.replica.confirmed.getRecord(L1)?.fields.get('visible')).toBe(false);
+    expect(client.replica.waiting).toEqual([mine]);
+    expect(sharesWriter(client.replica)).toBe(true);
+    client.replica.changeWriter(B, { reason: 'collision' });
+    expect(sharesWriter(client.replica)).toBe(false);
   });
 
-  it('are out of order of a number the replica had not used at the reset', () => {
-    const { client } = accepted();
-    const state = new MemoryRulesState();
-    client.replica.reset(state);
-    const batch = client.replica.nextBatchNumber;
-    const made = { writer: A, batchNumber: batch, seen: 0, purpose: 'edit', operations: [OPACITY] };
-    expect(() => client.replica.receive({ ...made, serial: 1 })).toThrow(/out of order/);
+  it('do not tell it of the own batch, though an earlier one waits still', () => {
+    const { client, serial } = waiting();
+    client.edit([VISIBLE]);
+    const second = client.replica.waiting[1] as Batch;
+    expect(client.replica.receive({ ...second, serial }).own).toBe(true);
+    expect(sharesWriter(client.replica)).toBe(false);
   });
 });

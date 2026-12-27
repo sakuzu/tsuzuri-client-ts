@@ -110,6 +110,19 @@ describe('a move that waits while others change its containers', () => {
     expect(received?.reshown?.records.has(p)).toBe(true);
   });
 
+  it('is not shown under a container a later batch of its writer deleted, taken before it', () => {
+    const { a, ship, ids, parentOf } = two(2);
+    const [p, q] = ids as [string, string];
+    a.write([place(p, q)]);
+    const second = a.write([{ type: 'delete', id: q }]);
+    expect(parentOf(p)).toBe(q);
+    const [received] = ship(second);
+    expect(received?.own).toBe(true);
+    expect(parentOf(p)).toBeNull();
+    expect(received?.reshown?.records.has(p)).toBe(true);
+    expect(shownOf(a)).toEqual(definitionOf(a));
+  });
+
   it('is judged by the containers as they were at its turn', () => {
     const { a, b, ship, ids, parentOf } = two(2);
     const [p, q] = ids as [string, string];
@@ -310,6 +323,7 @@ describe('the shown state over random edits of a tree', () => {
       const clients = WRITERS.map((writer) => ({
         r: new Replica({ schema: SCHEMA, writer, blocks: BLOCKS }),
         out: [] as Batch[],
+        unheard: [] as Batch[],
         next: 1,
         screen: new Map<string, string>(),
       }));
@@ -411,6 +425,10 @@ describe('the shown state over random edits of a tree', () => {
             if (!(e instanceof TsuzuriError) || e.code !== 'skipped') throw e;
           }
           check(c, at);
+        } else if (what < 0.53 && c.unheard.length > 0) {
+          const { batchNumber } = c.unheard.shift() as Batch;
+          drawAgain(c, c.r.refuse(batchNumber, false, 'limit'));
+          check(c, at);
         } else if (what < 0.55) {
           const unsent = c.r.waiting.filter((b) => c.r.isUnsent(b.batchNumber));
           if (unsent.length === 0) continue;
@@ -422,6 +440,8 @@ describe('the shown state over random edits of a tree', () => {
           check(c, at);
         } else {
           c.out.push(...c.r.takeOutgoing());
+          // One refused whose refusal is not heard yet waits still while a later one is taken
+          if (c.out.length > 1 && random() < 0.2) c.unheard.push(c.out.shift() as Batch);
           const batch = c.out.shift();
           if (!batch) continue;
           serial++;

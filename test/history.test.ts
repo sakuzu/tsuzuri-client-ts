@@ -442,6 +442,99 @@ describe('the undo or the redo of a step not sent', () => {
   });
 });
 
+describe('the redo of a step dropped before it was sent, of what it made itself', () => {
+  const at = (b: MemoryClient) => b.replica.nextBatchNumber;
+  const insert = (b: MemoryClient, x: number): string => {
+    const element = elementId(B, at(b), 0);
+    b.edit([{ type: 'vertexInsert', id: X, field: 'geometry', after: v(1), element, at: [x, 1] }]);
+    return element;
+  };
+
+  it('puts back a point added, and the move of it, again and again', () => {
+    const { a, others } = withSteps(B);
+    const b = others[0] as MemoryClient;
+    b.goOffline();
+    const element = insert(b, 12);
+    b.edit([{ type: 'vertexMove', id: X, field: 'geometry', element, at: [13, 3] }]);
+    const before = coords(b);
+    for (let i = 0; i < 3; i++) {
+      expect([b.history.undo(), b.history.undo()]).toEqual(['dropped', 'dropped']);
+      expect(coords(b)).toHaveLength(3);
+      expect(b.history.redo()).toBeTypeOf('number');
+      expect(coords(b)?.[2]).toEqual([12, 1]);
+      expect(b.history.redo()).toBeTypeOf('number');
+      expect(coords(b)).toEqual(before);
+    }
+    b.goOnline();
+    syncClients(a, b);
+    expect(coords(a)).toEqual(before);
+    expect(b.replica.unapplied).toEqual([]);
+    b.history.undo();
+    b.history.undo();
+    syncClients(a, b);
+    expect(coords(a)).toHaveLength(3);
+  });
+
+  it('puts back the characters written', () => {
+    const { clients } = setup(A);
+    const a = clients[0] as MemoryClient;
+    a.goOffline();
+    const character = elementId(A, at(a), 0);
+    a.edit([
+      {
+        type: 'textInsert',
+        id: L1,
+        field: 'name',
+        after: elementId(S, 1, 6),
+        character,
+        text: ' ab',
+      },
+    ]);
+    a.edit([
+      { type: 'textDelete', id: L1, field: 'name', characters: [elementId(A, at(a) - 1, 1)] },
+    ]);
+    expect(a.getShownValue(L1, 'name')).toBe('Layer 1 b');
+    expect([a.history.undo(), a.history.undo()]).toEqual(['dropped', 'dropped']);
+    a.history.redo();
+    expect(a.getShownValue(L1, 'name')).toBe('Layer 1 ab');
+    a.history.redo();
+    expect(a.getShownValue(L1, 'name')).toBe('Layer 1 b');
+  });
+
+  it('is forgotten with the steps that name what it made, once the writer id changes', () => {
+    const { others } = withSteps(B);
+    const b = others[0] as MemoryClient;
+    b.goOffline();
+    const element = insert(b, 12);
+    b.edit([{ type: 'vertexMove', id: X, field: 'geometry', element, at: [13, 3] }]);
+    b.history.undo();
+    b.history.undo();
+    expect(b.history.redoStepCount).toBe(2);
+    b.history.changeWriter(b.replica.changeWriter('1DDDDDDDDDDDD', { reason: 'writerInUse' }));
+    expect(b.history.redoStepCount).toBe(0);
+  });
+});
+
+describe('the value a step puts back, an earlier batch of its writer waiting still', () => {
+  it('is the one of the document, not the one of the batch that waits', () => {
+    const { hub, clients } = setup(A);
+    const a = clients[0] as MemoryClient;
+    const opacity = (value: number) => a.edit([{ type: 'set', id: L1, field: 'opacity', value }]);
+    opacity(0.1);
+    syncClients(a);
+    const second = opacity(0.2);
+    opacity(0.3);
+    // The second is refused, which the client does not hear before the third comes
+    const sent = a.replica.takeOutgoing();
+    hub.submit(sent[1] as Batch);
+    a.receive();
+    expect(a.replica.waiting.map((b) => b.batchNumber)).toEqual([second]);
+    a.replica.refuse(second, false, 'unverifiable');
+    a.history.undo();
+    expect(a.getShownValue(L1, 'opacity')).toBe(0.1);
+  });
+});
+
 describe('a new writer id', () => {
   it('after writer-in-use, every later batch names the writer id before, and the steps follow', () => {
     const { clients } = setup(A);
@@ -581,6 +674,159 @@ describe('a new writer id', () => {
       expect(b.getShownValue(recordId(D, 1), 'p.n')).toBeUndefined();
       b.history.undo();
       expect(live(b, recordId(D, 1))).toBe(false);
+    });
+
+    it('redoes a step dropped of a figure accepted before, whatever batch has its number since', () => {
+      const { clients } = setup(B);
+      const b = clients[0] as MemoryClient;
+      const [accepted, again] = [recordId(B, 1), recordId(B, 2)];
+      b.edit([figure(accepted, L1, 'V')]);
+      syncClients(b);
+      b.goOffline();
+      b.edit([figure(again, L1, 'W')]);
+      // Batch 3 of the writer id before, dropped
+      b.edit([{ type: 'set', id: accepted, field: 'p.n', value: 1 }]);
+      expect(b.history.undo()).toBe('dropped');
+      expect(change(b, [])).toEqual([1]);
+      expect(b.history.redoStepCount).toBe(1);
+      // Batches 2 and 3 of the new one come back, off the history
+      b.history.write([{ type: 'set', id: L1, field: 'opacity', value: 0.5 }], 'setup');
+      const third = b.history.write(
+        [{ type: 'set', id: L1, field: 'visible', value: false }],
+        'setup',
+      );
+      expect(third).toBe(3);
+      b.goOnline();
+      syncClients(b);
+      expect(b.history.redo()).toBeTypeOf('number');
+      expect(b.getShownValue(accepted, 'p.n')).toBe(1);
+    });
+
+    it('forgets a step dropped of a figure that could not be made again', () => {
+      const { clients } = setup(B);
+      const b = clients[0] as MemoryClient;
+      b.goOffline();
+      const [layer, made] = [recordId(B, 1), recordId(B, 2)];
+      b.edit([{ type: 'create', id: layer, kind: 'layer', place: { parent: null, key: 'W' } }]);
+      b.edit([figure(made, layer, 'V')]);
+      b.replica.takeOutgoing();
+      b.edit([{ type: 'set', id: made, field: 'p.n', value: 1 }]);
+      expect(b.history.undo()).toBe('dropped');
+      b.replica.refuse(1, false, 'limit');
+      b.history.forgetBatch(1);
+      const made2 = b.replica.changeWriter(D, { reason: 'writerInUse' });
+      expect(made2.failed).toHaveLength(1);
+      expect(made2.recordIds.has(made)).toBe(true);
+      b.history.changeWriter(made2);
+      expect(b.history.redoStepCount).toBe(0);
+    });
+
+    it('forgets a step dropped of a point a batch that could not be made again added', () => {
+      const { others } = withSteps(B);
+      const b = others[0] as MemoryClient;
+      b.goOffline();
+      const layer = recordId(B, 1);
+      b.edit([{ type: 'create', id: layer, kind: 'layer', place: { parent: null, key: 'W' } }]);
+      const element = elementId(B, 2, 0);
+      b.edit([
+        { type: 'vertexInsert', id: X, field: 'geometry', after: v(1), element, at: [12, 1] },
+        figure(recordId(B, 2), layer, 'V'),
+      ]);
+      b.replica.takeOutgoing();
+      b.edit([{ type: 'vertexMove', id: X, field: 'geometry', element, at: [13, 3] }]);
+      expect(b.history.undo()).toBe('dropped');
+      b.replica.refuse(1, false, 'limit');
+      b.history.forgetBatch(1);
+      const next = b.replica.changeWriter(D, { reason: 'writerInUse' });
+      expect(next.failed).toHaveLength(1);
+      b.history.changeWriter(next);
+      expect(b.history.redoStepCount).toBe(0);
+    });
+
+    it('redoes a step dropped of a point of a row attached, made again too', () => {
+      const { hub } = setup();
+      const rows = [{ geometry: line() }];
+      const blocks = { getRows: (name: string) => blockRowsOf(name === 'blk' ? rows : undefined) };
+      const b = new MemoryClient(hub, { schema: DRAWING, writer: B, blocks });
+      syncClients(b);
+      b.goOffline();
+      b.edit([
+        {
+          type: 'attach',
+          block: 'blk',
+          kind: 'figure',
+          writer: B,
+          first: 1,
+          count: 1,
+          parent: L1,
+          key: 'W',
+        },
+      ]);
+      b.replica.takeOutgoing();
+      const element = elementId(B, 0, 1);
+      b.edit([{ type: 'vertexMove', id: recordId(B, 1), field: 'geometry', element, at: [13, 3] }]);
+      expect(b.history.undo()).toBe('dropped');
+      expect(change(b, [])).toEqual([1]);
+      expect(b.history.redo()).toBeTypeOf('number');
+      expect(coords(b, recordId(D, 1))?.[1]).toEqual([13, 3]);
+    });
+
+    it('takes back and brings back a step cut in three, its undo not sent', () => {
+      const { clients } = setup(A, B);
+      const b = clients[1] as MemoryClient;
+      const E = '1EEEEEEEEEEEE';
+      const ids = [1, 2, 3].map((n) => recordId(B, n));
+      ids.forEach((id, i) => {
+        b.history.edit([figure(id, L1, `V${i + 1}`)], 'edit', i > 0 ? { join: true } : {});
+      });
+      b.replica.takeOutgoing();
+      expect(b.history.undoStepCount).toBe(1);
+      expect(b.history.undo()).toBeTypeOf('number');
+      // The first figure was accepted, then the second one under the next writer id
+      expect(change(b, [3])).toEqual([1, 2, 3]);
+      b.replica.accept(1, 4);
+      const last = b.replica.changeWriter(E, { reason: 'writerInUse' });
+      b.history.changeWriter(last);
+      expect(last.batches).toHaveLength(2);
+      const parts = [ids[0] as string, recordId(D, 1), recordId(E, 1)];
+      const shown = () => parts.map((id) => live(b, id));
+      expect(shown()).toEqual([false, false, false]);
+      // One step at a time: the undo that took back all three is not dropped for one of them
+      expect(b.history.redo()).toBeTypeOf('number');
+      expect(shown().filter((x) => x)).toHaveLength(1);
+      b.history.redo();
+      b.history.redo();
+      expect(shown()).toEqual([true, true, true]);
+      for (let i = 0; i < 3; i++) b.history.undo();
+      expect(shown()).toEqual([false, false, false]);
+    });
+
+    it('puts back the marks of the three parts of a step cut twice, its undo refused', () => {
+      const { clients } = setup(A, B);
+      const b = clients[1] as MemoryClient;
+      const E = '1EEEEEEEEEEEE';
+      const ids = [1, 2, 3].map((n) => recordId(B, n));
+      ids.forEach((id, i) => {
+        b.history.edit([figure(id, L1, `V${i + 1}`)], 'edit', i > 0 ? { join: true } : {});
+      });
+      b.replica.takeOutgoing();
+      expect(b.history.undo()).toBeTypeOf('number');
+      expect(change(b, [3])).toEqual([1, 2, 3]);
+      b.replica.accept(1, 4);
+      const last = b.replica.changeWriter(E, { reason: 'writerInUse' });
+      b.history.changeWriter(last);
+      b.replica.takeOutgoing();
+      b.replica.refuse(2, false, 'invalid');
+      b.history.forgetBatch(2);
+      const parts = [ids[0] as string, recordId(D, 1), recordId(E, 1)];
+      const shown = () => parts.map((id) => live(b, id));
+      expect(shown()).toEqual([true, true, true]);
+      // Each part is in effect: a redo writes nothing, and an undo takes back one
+      for (let i = 0; i < 3; i++) expect(b.history.redo()).toBe('unchanged');
+      for (let i = 1; i <= 3; i++) {
+        expect(b.history.undo()).toBeTypeOf('number');
+        expect(shown().filter((x) => !x)).toHaveLength(i);
+      }
     });
 
     it('puts back the marks of both parts of a step cut in two, its undo refused', () => {

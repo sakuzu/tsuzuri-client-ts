@@ -40,6 +40,14 @@ It changes:
   of the writer id before had the same number
 - `Replica.receive` takes an own batch though one that waited before it waits still: the sequencer
   may have refused that one. Before, it threw, and the connection stopped
+- `Replica.receive` applies a batch of the writer id of the replica that no batch waits for, as one
+  of another writer. Before, it threw, and the connection stopped. When such a batch shows that
+  another instance writes under the writer id, the `Connection` takes a new one as after
+  `collision`, before it sends what waits
+- A redo of a step undone before it was sent works when the step added points, parts or characters.
+  Before, it threw each time
+- An undo no longer puts back the value of an earlier batch the sequencer refused, when a later batch
+  came before the client heard of the refusal
 - `MessageSequencer` of `@sakuzu/tsuzuri-client/testing` passes on the presences that follow a batch
   it refused and then took
 - It needs `@sakuzu/tabane` 1.1.0
