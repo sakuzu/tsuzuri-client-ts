@@ -130,6 +130,41 @@ const live = (c: MemoryClient, id: string) =>
   c.getShownSummary().records.find((r) => r.id === id)?.live === true;
 
 describe('a write over the limit of the sequencer', () => {
+  it('names the characters of a text by the batch they go in', () => {
+    const { clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    const made = ids(120);
+    let key: string | null = null;
+    a.replica.write(
+      made.map((id) => {
+        key = keyBetween(key, null);
+        return figure(id, L1, key, { name: 'ab' });
+      }),
+    );
+    syncClients(a, b);
+    a.replica.batchBytes = LIMIT;
+    // Each text gets two runs of characters, the second after the first
+    const named = (n: number) => elementId(A, a.replica.nextBatchNumber, n);
+    const parts = a.replica.split(
+      made.flatMap((id, i): Operation[] => [
+        { type: 'textInsert', id, field: 'name', character: named(3 * i), text: 'xy' },
+        {
+          type: 'textInsert',
+          id,
+          field: 'name',
+          after: named(3 * i + 1),
+          character: named(3 * i + 2),
+          text: 'z',
+        },
+      ]),
+    );
+    expect(parts.length).toBeGreaterThan(2);
+    for (const part of parts) a.replica.write(part);
+    syncClients(a, b);
+    expect(a.replica.failed).toEqual([]);
+    for (const id of made) expect(b.getShownValue(id, 'name')).toBe('xyzab');
+  });
+
   it('splits the operations into batches within the limit, in order', () => {
     const records = ids(300);
     const ops = creates(records);

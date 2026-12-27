@@ -1593,15 +1593,16 @@ function previousOf(rec: RecordingState, applied: Applied): Pick<ReceivedBatch, 
   return { previous: { records: rec.before, blocks: rec.blocksBefore } };
 }
 
-/** Whether an operation names an element or a condition of a batch of a writer */
+/** Whether an operation names an element, a character or a condition of a batch of a writer */
 function namesBatch(op: Operation, writer: string, batch: number): boolean {
   const o = op as unknown as Record<string, unknown>;
-  for (const k of ['element', 'in', 'after', 'before']) {
-    const v = o[k];
-    if (typeof v !== 'string') continue;
-    const p = parseElementId(v);
-    if (p && p.writer === writer && p.batchNumber === batch) return true;
-  }
+  const named = (v: unknown): boolean => {
+    const p = typeof v === 'string' ? parseElementId(v) : null;
+    return p !== null && p.writer === writer && p.batchNumber === batch;
+  };
+  // The characters of a text have IDs of the same form as the elements of a shape
+  if (['element', 'in', 'after', 'before', 'character'].some((k) => named(o[k]))) return true;
+  if (Array.isArray(o.characters) && o.characters.some(named)) return true;
   const c = o.condition as Condition | undefined;
   return c?.revision.writer === writer && c.revision.batchNumber === batch;
 }

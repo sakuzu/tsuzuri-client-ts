@@ -32,6 +32,8 @@ It changes:
 - A `Connection` told to open a snapshot, whose store of blocks has no `readFiles`, tells one error
   of the code `environment` and closes. Before, it asked again and again without an end, and held
   the thread
+- `Replica.split` gives the characters a text gets the number of the batch they go in. Before, a
+  change of texts over the limit was refused from its second batch on
 - A `Connection` closed and opened again fetches at once the blocks that failed before. Before, it
   still waited as after those failures, up to 30 seconds
 - A `Connection` whose writer id cannot be used names a new one when it connects again, and the
