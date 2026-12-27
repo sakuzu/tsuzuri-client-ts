@@ -65,8 +65,9 @@ It changes:
 - A value of a member of the presence of another writer that waits for its serial is not shown over
   one that came after it. Before, the cursor of another could go back to where it was when the
   replica was behind. The later one waits with it, as the sequencer holds them (section 16)
-- A writer whose presence comes `whole` is no longer told gone while a later value of its members
-  waits. The presences that waited for one serial are told once
+- A writer is not told gone while a value of a member of it waits, and the presences that waited for
+  one serial are told once. A listener is never told of a writer what is not so any more, when one
+  before it closed the connection, say
 - The example of a server looks at the batches it took before at what the connection may write, so
   that a batch sent again is `accepted` on any connection, and a number it dropped is `unverifiable`
   (section 11.5). It refuses a batch that holds a member under a number without a name, which it kept

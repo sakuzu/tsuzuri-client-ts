@@ -21,7 +21,8 @@
  *   presence with `serial` is shown once the confirmed state reached that serial, and what was
  *   shown before stays until then; meanwhile, the last value of each member only waits. A later
  *   presence that sets a member that waits waits with it, so that the value before never comes back
- *   over it. A writer that shows no member any more is gone
+ *   over it. A writer that shows no member any more is gone, but while a value of it waits: it is
+ *   shown with no member then
  * - When the connection ends, the presence of the others is forgotten (each is told gone): the
  *   sequencer sends it again on the next connection
  * - The sequencer tells the most bytes of the presence of one writer (`presenceBytes` of its
@@ -92,20 +93,28 @@ export interface PresenceTerms {
   readonly limit: number;
 }
 
-/** A presence of another writer that waits for the confirmed state to reach its serial */
-interface Waiting {
-  serial: number;
-  readonly whole: boolean;
-  readonly user: Value | undefined;
-  state: Map<string, Value | null>;
-  drags: Map<string, Value | null>;
+/** The parts of a presence that hold members */
+type Part = 'state' | 'drags';
+
+const PARTS: readonly Part[] = ['state', 'drags'];
+
+/** The last value of a member that waits for the confirmed state to reach its serial */
+interface WaitingValue {
+  /** Null takes the member away */
+  readonly value: Value | null;
+  readonly serial: number;
 }
 
 /** What is held of another writer */
 interface Other {
   user: Value | undefined;
+  /** Whether the listeners were told of it, and not yet that it is gone */
+  told: boolean;
+  /** The members shown */
   readonly state: Map<string, Value>;
   readonly drags: Map<string, Value>;
+  /** The members that wait */
+  readonly waiting: Readonly<Record<Part, Map<string, WaitingValue>>>;
 }
 
 /**
@@ -139,8 +148,8 @@ export class Presence {
   #link: PresenceLink | null = null;
   #terms: PresenceTerms = { passedOn: false, limit: 0 };
   readonly #others = new Map<string, Other>();
-  /** The presences of each other writer that wait for their serials, in the order they came */
-  readonly #waiting = new Map<string, Waiting[]>();
+  /** The last telling of each writer whose listeners are being told */
+  readonly #telling = new Map<string, object>();
   readonly #listeners = new Set<(writer: string, shown: ShownPresence | null) => void>();
 
   constructor(options: PresenceOptions) {
@@ -238,7 +247,10 @@ export class Presence {
   /** What the other writers show, by writer */
   listOthers(): ReadonlyMap<string, ShownPresence> {
     const out = new Map<string, ShownPresence>();
-    for (const writer of this.#others.keys()) out.set(writer, this.#shown(writer) as ShownPresence);
+    for (const writer of this.#others.keys()) {
+      const shown = this.#shown(writer);
+      if (shown) out.set(writer, shown);
+    }
     return out;
   }
 
@@ -274,94 +286,88 @@ export class Presence {
     const writer = m.writer;
     const own = this.#link?.getWriter?.() ?? this.#options.getWriter();
     if (typeof writer !== 'string' || writer === own) return;
-    const entry: Waiting = {
-      serial: typeof m.serial === 'number' ? m.serial : 0,
-      whole: m.whole === true,
-      user: m.user,
-      state: membersOf(m.state),
-      drags: membersOf(m.drags),
-    };
     const link = this.#link;
     // What the serial reached and was not shown yet is of before
     this.confirm();
     // A listener ended the connection it came on
     if (this.#link !== link) return;
-    for (const w of this.#waiting.get(writer) ?? []) {
-      if (setSameMember(w, entry)) entry.serial = Math.max(entry.serial, w.serial);
-    }
-    if (entry.serial > this.#options.getConfirmedSerial()) this.#wait(writer, entry);
-    else this.#show(writer, [entry]);
-  }
-
-  /** The confirmed state moved: the presences that waited for it are shown */
-  confirm(): void {
-    const serial = this.#options.getConfirmedSerial();
-    for (const [writer, list] of [...this.#waiting]) {
-      // A listener told of the writer before ended the connection
-      if (this.#waiting.get(writer) !== list) continue;
-      const later = list.findIndex((w) => w.serial > serial);
-      const reached = list.splice(0, later < 0 ? list.length : later);
-      if (list.length === 0) this.#waiting.delete(writer);
-      if (reached.length > 0) this.#show(writer, reached);
-    }
-  }
-
-  /**
-   * Keeps a presence that waits, in the order of the serials: of each member the last value only,
-   * and a `whole` in the place of what waited before it
-   */
-  #wait(writer: string, entry: Waiting): void {
-    let list = this.#waiting.get(writer);
-    if (!list || entry.whole) {
-      list = [];
-      this.#waiting.set(writer, list);
-    }
-    for (const w of list) {
-      for (const name of entry.state.keys()) w.state.delete(name);
-      for (const name of entry.drags.keys()) w.drags.delete(name);
-    }
-    const left = list.filter((w) => w.whole || w.state.size > 0 || w.drags.size > 0);
-    const after = left.filter((w) => w.serial > entry.serial);
-    list.splice(0, list.length, ...left.slice(0, left.length - after.length), entry, ...after);
-  }
-
-  /**
-   * Shows presences of a writer, in their order, and tells the listeners once. A member a `whole`
-   * does not name stays while a later value of it waits: the value of the `whole` was dropped for it
-   */
-  #show(writer: string, entries: readonly Waiting[]): void {
-    // A presence without whole that names no member changes nothing
-    const changes = entries.filter((w) => w.whole || w.state.size > 0 || w.drags.size > 0);
-    if (changes.length === 0) return;
     const held = this.#others.get(writer);
-    const other: Other = held ?? { user: undefined, state: new Map(), drags: new Map() };
-    const later = this.#waiting.get(writer) ?? [];
-    for (const entry of changes) {
-      if (entry.user !== undefined) other.user = entry.user;
-      for (const part of ['state', 'drags'] as const) {
-        const into = other[part];
-        if (entry.whole) {
-          for (const name of [...into.keys()]) {
-            if (!later.some((w) => w[part].has(name))) into.delete(name);
-          }
-        }
-        for (const [name, value] of entry[part]) {
-          if (value === null) into.delete(name);
-          else into.set(name, value);
+    const other: Other = held ?? {
+      user: undefined,
+      told: false,
+      state: new Map(),
+      drags: new Map(),
+      waiting: { state: new Map(), drags: new Map() },
+    };
+    if (m.user !== undefined) other.user = m.user;
+    const set = { state: membersOf(m.state), drags: membersOf(m.drags) };
+    let serial = typeof m.serial === 'number' ? m.serial : 0;
+    for (const part of PARTS) {
+      if (m.whole === true) {
+        // Every member it does not name is taken away
+        for (const name of [...other[part].keys(), ...other.waiting[part].keys()]) {
+          if (!set[part].has(name)) set[part].set(name, null);
         }
       }
+      // It waits with the members of it that wait already
+      for (const name of set[part].keys()) {
+        serial = Math.max(serial, other.waiting[part].get(name)?.serial ?? 0);
+      }
     }
-    if (other.state.size === 0 && other.drags.size === 0) {
-      if (this.#others.delete(writer)) this.#tell(writer, null);
+    if (set.state.size === 0 && set.drags.size === 0) return;
+    if (!held) this.#others.set(writer, other);
+    for (const part of PARTS) {
+      for (const [name, value] of set[part]) other.waiting[part].set(name, { value, serial });
+    }
+    this.#show(writer, other);
+  }
+
+  /** The confirmed state moved: the members that waited for it are shown */
+  confirm(): void {
+    for (const [writer, other] of [...this.#others]) {
+      // A listener told of the writer before may have ended the connection
+      if (this.#others.get(writer) === other) this.#show(writer, other);
+    }
+  }
+
+  /**
+   * Shows the members of a writer whose serial the confirmed state reached, and tells the listeners
+   * once. The writer is gone when it shows no member and none waits: while one waits, it is there
+   */
+  #show(writer: string, other: Other): void {
+    const confirmed = this.#options.getConfirmedSerial();
+    let changed = false;
+    let isThere = false;
+    for (const part of PARTS) {
+      for (const [name, { value, serial }] of other.waiting[part]) {
+        if (serial > confirmed) {
+          if (value !== null) isThere = true;
+          continue;
+        }
+        other.waiting[part].delete(name);
+        if (value === null) other[part].delete(name);
+        else other[part].set(name, value);
+        changed = true;
+      }
+      if (other[part].size > 0) isThere = true;
+    }
+    if (!changed) return;
+    const wasTold = other.told;
+    if (isThere) {
+      // A writer that shows nothing yet is not told
+      if (!wasTold && other.state.size === 0 && other.drags.size === 0) return;
+      other.told = true;
+      this.#tell(writer, this.#shown(writer));
       return;
     }
-    this.#others.set(writer, other);
-    this.#tell(writer, this.#shown(writer));
+    // What waits of it only takes members away, which it does not show any more
+    this.#others.delete(writer);
+    if (wasTold) this.#tell(writer, null);
   }
 
   #shown(writer: string): ShownPresence | null {
     const other = this.#others.get(writer);
-    if (!other) return null;
+    if (!other?.told) return null;
     return {
       writer,
       user: other.user,
@@ -371,20 +377,24 @@ export class Presence {
   }
 
   #forgetOthers(): void {
-    this.#waiting.clear();
-    const gone = [...this.#others.keys()];
+    const gone = [...this.#others].filter(([, { told }]) => told).map(([writer]) => writer);
     this.#others.clear();
     for (const writer of gone) this.#tell(writer, null);
   }
 
   #tell(writer: string, shown: ShownPresence | null): void {
+    const telling = {};
+    this.#telling.set(writer, telling);
     for (const listener of [...this.#listeners]) {
+      // The one before made it tell something later of the writer, to every listener
+      if (this.#telling.get(writer) !== telling) return;
       try {
         listener(writer, shown);
       } catch (error) {
         console.error('Error in a listener of the presence:', error);
       }
     }
+    if (this.#telling.get(writer) === telling) this.#telling.delete(writer);
   }
 
   /**
@@ -440,14 +450,6 @@ export class Presence {
     this.#drags.clear();
     for (const [k, v] of drags) this.#drags.set(k, v);
   }
-}
-
-/** Whether two presences of a writer set a member of the same name (a whole one sets every member) */
-function setSameMember(a: Waiting, b: Waiting): boolean {
-  if (a.whole || b.whole) return true;
-  for (const name of a.state.keys()) if (b.state.has(name)) return true;
-  for (const name of a.drags.keys()) if (b.drags.has(name)) return true;
-  return false;
 }
 
 /** The canonical bytes of an object holding, under one key, an object with no key */
