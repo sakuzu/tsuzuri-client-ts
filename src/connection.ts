@@ -100,7 +100,8 @@ import type {
 } from './replica.js';
 import { extensionsOf } from './schema.js';
 import { readSnapshot, type Snapshot, sharedBlocksOf } from './snapshot.js';
-import { readStoreBlock } from './store-files.js';
+import { readStoreBlockInTasks } from './store-files.js';
+import { type TaskSlicer, taskSlicer } from './task-slicer.js';
 import { DEFAULT_TIMEOUT_MS, withinReach } from './time-limit.js';
 import type { Transport, TransportListener } from './transport.js';
 import { compareBytes } from './util.js';
@@ -319,6 +320,11 @@ export interface ConnectionOptions {
   openDocument?(snapshot: Snapshot | null): DocumentOpening;
   /** Runs a task once a time has passed (`setTimeout` when omitted) */
   setTimer?(task: () => void, ms: number): void;
+  /**
+   * Tells when a task used its time: the batches due, the records to be folded and the files of a
+   * snapshot left then go to another task (`taskSlicer` when omitted, shared by the thread)
+   */
+  readonly slicer?: TaskSlicer;
   /** The time the writer claims a batch was made (`Date.now` when omitted) */
   getNow?(): number;
 }
@@ -348,6 +354,15 @@ type Told =
 
 /** The longest wait before connecting again (ms) */
 const MAX_DELAY = 30_000;
+
+/**
+ * The most records of the confirmed state that wait to be folded while batches are applied: they
+ * take about 24 MB
+ */
+const MOST_UNFOLDED = 8192;
+
+/** The wait after the last batch before the records left are folded (ms) */
+const FOLD_AFTER = 1000;
 
 /** The reasons of a refusal of the writer id of the replica */
 const WRITER_REFUSALS: ReadonlySet<string> = new Set(['collision', 'writerInUse']);
@@ -447,6 +462,7 @@ export class Connection {
   readonly #options: ConnectionOptions;
   readonly #replica: Replica;
   readonly #setTimer: (task: () => void, ms: number) => void;
+  readonly #slicer: TaskSlicer;
   readonly #due = new Map<number, Due>();
   /**
    * The batches asked for that may still come: those after `from`, up to the first due then (`to`),
@@ -517,6 +533,17 @@ export class Connection {
    * accepted
    */
   readonly #adoptedInUse = new Map<string, number>();
+  /**
+   * Whether the connection of now is the one opened at once, under the same writer id, after a batch
+   * was refused with `writerInUse`: such a refusal on it makes the replica take another id
+   */
+  #sameWriterAgain = false;
+  /** Whether the next connection is one ({@link #sameWriterAgain}) */
+  #triesSameWriter = false;
+  /** Whether the rest of what is due goes on in another task */
+  #goesOnLater = false;
+  /** The number of the last wait before the records left are folded: one more ends those before */
+  #foldTurn = 0;
   /** Whether the next presence sent again follows the batches made again under a new writer id */
   #remade = false;
   /**
@@ -536,6 +563,7 @@ export class Connection {
   constructor(options: ConnectionOptions) {
     this.#options = options;
     this.#replica = options.replica;
+    this.#slicer = options.slicer ?? taskSlicer;
     this.#setTimer = options.setTimer ?? ((task, ms) => setTimeout(task, ms));
     // Applied again as blocks come, out of a promise or a timer: what the replica throws then is
     // told to the listeners of the stop (written to the console when none hears it), as nothing
@@ -830,6 +858,7 @@ export class Connection {
     try {
       this.#attempt = 0;
       this.#after = 0;
+      this.#foldTurn++;
       this.#options.transport.close();
       // Told once closed: a listener may connect it again, and the presence is told all the same
       this.#setStatus('closed');
@@ -1247,10 +1276,20 @@ export class Connection {
    * Opens the document from a snapshot (from the empty document for null), the document being
    * opened before left first. With no snapshot, the product opens the empty document
    * (`openDocument`, a state in memory when it gives none) and the replica opens from it in this
-   * call, with no wait; a snapshot is read first (`#readSnapshot`)
+   * call, with no wait; a snapshot is read first (`#readSnapshot`). A source of the blocks that
+   * reads no file of a snapshot is told as an error, once, and closes the connection
    */
   #openDocument(reference: SnapshotReference | null): void {
     if (!this.#leave()) return;
+    if (reference && !this.#gate.readsFiles) {
+      // Opened again, it would be told of the snapshot again: it stays closed until `connect`
+      const error = new TsuzuriError(
+        'environment',
+        `the source of the blocks reads no file of a snapshot (${reference.name})`,
+      );
+      if (this.#tellError(error, 'snapshot') === 'same') this.close();
+      return;
+    }
     const session = this.#session;
     const opening = new OpeningDocument(reference?.serial ?? 0, this.#host);
     this.#opening = opening;
@@ -1390,9 +1429,9 @@ export class Connection {
   /**
    * Gives the product each block of the snapshot, then each block of an import whose rows it
    * shares, as its file comes: a file the manifest does not name is dropped. Whether every block
-   * was put, the opening going on. Nothing is thrown: a file that is not a block ends the connection there and then. The file is read (`readStoreBlock`,
-   * with a wait between) only for a product that does not read the files itself: an opening left
-   * meanwhile is given nothing more
+   * was put, the opening going on. Nothing is thrown: a file that is not a block ends the connection
+   * there and then. The file is read (`readStoreBlockInTasks`, with a wait between) only for a
+   * product that does not read the files itself: an opening left meanwhile is given nothing more
    */
   async #putBlocks(
     opening: OpeningDocument,
@@ -1417,7 +1456,7 @@ export class Connection {
         };
         if (!opening.readsFile(block)) {
           try {
-            const { pages, caches } = await readStoreBlock(file);
+            const { pages, caches } = await readStoreBlockInTasks(file, this.#slicer);
             const rows: BlockRead = { rowBlocks: pages, caches: blockCaches(caches, given) };
             read = () => rows;
           } catch (error) {
@@ -1504,8 +1543,16 @@ export class Connection {
     // follows them in the order of the writer
     this.#passedAcceptances();
     this.#applying = true;
+    let applied = false;
+    let folds = true;
     try {
       for (;;) {
+        // The records that wait to be folded are, before the next batch, once there are many
+        if (folds && this.#unfolded > MOST_UNFOLDED) {
+          if (this.#pauses()) break;
+          folds = this.#foldPage();
+          continue;
+        }
         const next = this.#replica.confirmed.serial + 1;
         const due = this.#due.get(next);
         if (!due) break;
@@ -1516,7 +1563,9 @@ export class Connection {
           this.#gate.want(this.#dueBatches());
           break;
         }
+        if (this.#pauses()) break;
         this.#due.delete(next);
+        applied = true;
         let r: ReceivedBatch | null;
         let adopted: Batch | undefined;
         try {
@@ -1556,6 +1605,50 @@ export class Connection {
     this.#keep();
     this.#catchUp();
     this.#fillGap();
+    if (applied) this.#foldLater();
+  }
+
+  /**
+   * Whether the task of now used its time: the rest of what is due is applied in another one. It
+   * waits meanwhile as it does for a block
+   */
+  #pauses(): boolean {
+    if (!this.#slicer.isOver) return false;
+    if (this.#goesOnLater) return true;
+    this.#goesOnLater = true;
+    this.#slicer.post(() => {
+      this.#goesOnLater = false;
+      if (this.#status === 'closed') return;
+      if (this.#due.size > 0 || this.#unfolded > MOST_UNFOLDED) this.#apply(false);
+    });
+    return true;
+  }
+
+  /** The number of the records of the confirmed state that wait to be folded into columns */
+  get #unfolded(): number {
+    return this.#replica.confirmed.unfoldedCount ?? 0;
+  }
+
+  /** Folds a page of records: whether it left fewer to fold, or more are to be */
+  #foldPage(): boolean {
+    const before = this.#unfolded;
+    const more = this.#replica.confirmed.foldRecords?.(this.#replica.schema) ?? false;
+    return more || this.#unfolded < before;
+  }
+
+  /** Folds the records left once no batch was applied for a while */
+  #foldLater(): void {
+    const turn = ++this.#foldTurn;
+    if (this.#unfolded === 0) return;
+    this.#setTimer(() => this.#foldRest(turn), FOLD_AFTER);
+  }
+
+  /** Folds the records left, until a batch is applied or the connection is closed */
+  #foldRest(turn: number): void {
+    if (this.#foldTurn !== turn) return;
+    const { confirmed, schema } = this.#replica;
+    while (!this.#slicer.isOver) if (!confirmed.foldRecords?.(schema)) return;
+    this.#slicer.post(() => this.#foldRest(turn));
   }
 
   /** The lowest of the serials due, null when nothing is */
@@ -1893,7 +1986,13 @@ export class Connection {
     if (refusal.writer !== this.#replica.writer && refusal.batchNumber >= 0) {
       this.#adoptedRefused(refusal);
     } else if (refusal.batchNumber >= 0) {
-      if (WRITER_REFUSALS.has(reason)) {
+      if (reason === 'writerInUse' && !this.#sameWriterAgain) {
+        // The connection before may be held by the sequencer still: it closes it as it takes in a
+        // connection of the same user, so the next one has the writer id. Once in a row only
+        this.#triesSameWriter = true;
+        this.#ended(this.#session, 0);
+        this.#options.transport.close();
+      } else if (WRITER_REFUSALS.has(reason)) {
         // The writer id cannot be used: the waiting batches are made again under a new one,
         // which the connection names when it opens again
         const told = this.#changeWriter(reason as 'collision' | 'writerInUse');
@@ -2046,6 +2145,8 @@ export class Connection {
   #endSession(): Abandon | null {
     this.#session++;
     this.#due.clear();
+    this.#sameWriterAgain = this.#triesSameWriter;
+    this.#triesSameWriter = false;
     return this.#endOpening();
   }
 

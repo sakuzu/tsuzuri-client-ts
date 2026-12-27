@@ -365,7 +365,7 @@ describe('the folding of records', () => {
     fill(state, 1200);
     expect(state.unfoldedCount).toBeGreaterThanOrEqual(1200);
     expect(state.foldRecords(SCHEMA)).toBe(true);
-    // The layers are never rows: they are not counted once it was tried
+    // The layers are never rows: they are not counted
     expect(state.unfoldedCount).toBe(1200 - 512);
     expect(state.columnRowCount).toBe(512);
     expect(state.foldRecords(SCHEMA)).toBe(true);

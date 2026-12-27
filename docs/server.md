@@ -36,6 +36,40 @@ the connection is back.
 - `schema.js` is the schema, which the server and the clients share
 - `client.js` is the client. [Using tsuzuri-client-ts](usage.md) shows a whole one
 
+To serve the documents of a product you have, give its schema in a file of JSON:
+
+```sh
+DOCUMENT_FILE=document.json npm start
+```
+
+The file has the `schema`, and may have `firstOperations`: what the server writes into a new document
+before anyone else, such as a record of settings and a first container.
+
+```json
+{
+  "schema": {
+    "name": "example.plan",
+    "version": "1.0",
+    "kinds": {
+      "settings": { "parents": ["$root"], "fields": { "title": { "type": "string" } } }
+    }
+  },
+  "firstOperations": [
+    {
+      "type": "create",
+      "id": "0000000000000-0",
+      "kind": "settings",
+      "place": { "parent": null, "key": "V" },
+      "fields": { "title": "New plan" }
+    }
+  ]
+}
+```
+
+They are one batch of a writer of the server, with the serial 1. The ids of what it makes are those
+of the writer `0000000000000`, whose records every client knows beforehand (section 3.1).
+`client.js` writes notes, so it does not fit another schema.
+
 ## What the server decides, and what it leaves
 
 The server decides the order, and who may write. It does not merge: it never applies an operation,
@@ -92,7 +126,8 @@ a writer, and a writer belongs to the user who wrote its first batch:
 - When a connection of the same user holds the writer, it is closed and gives way. This is a client
   that connects again before the server knows that its connection before is gone. The new
   connection does not write as that writer yet: a batch the log does not hold is refused, and the
-  client goes on with a new writer id
+  client connects once more, to write as the same writer. It goes on with a new writer id only when
+  it is refused then too
 
 What refuses a connection is told in `closing`, with whether the client should try again. The rest is
 the answer:
@@ -279,6 +314,8 @@ never with those of your users.
 - `getAccess` gives how each of four users connects: `writer` and `otherWriter` may write and are two
   people, `reader` may only read, and `badCredential` is refused. Give null for one you do not have
 - `createOperations` gives operations your schema takes, which make the record of the id given
+- `canUseExistingDocument` is `true` for a server that writes into a new document first, as the
+  example does with `firstOperations`: the command stops at a document that holds batches otherwise
 - `restart` kills the server and starts it again. With it, the command checks that what was accepted
   is still there
 

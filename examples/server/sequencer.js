@@ -30,6 +30,7 @@ import { BatchLog } from './batch-log.js';
 /**
  * @typedef {import('@sakuzu/tabane').ValueObject} ValueObject
  * @typedef {import('@sakuzu/tsuzuri-client').Batch} Batch
+ * @typedef {import('@sakuzu/tsuzuri-client').Operation} Operation
  * @typedef {import('./batch-log.js').KeptBatch} KeptBatch
  * @typedef {Record<string, any>} Message
  */
@@ -50,6 +51,8 @@ import { BatchLog } from './batch-log.js';
  * @typedef {object} SequencerOptions
  * @property {string} directory Where the files of the documents are
  * @property {{ name: string, version: string }} schema The schema of every document
+ * @property {Operation[]} [firstOperations] What the first batch of
+ *   a new document writes, such as a record of settings (none when omitted)
  * @property {(credential: unknown, document: string) => Promise<Access | null> | Access | null}
  *   authenticate Who a credential is of, and what they may do with a document (null: refused)
  * @property {number} [batchBytes] The most bytes of the message of a batch (1 MiB when omitted)
@@ -62,6 +65,9 @@ const DOCUMENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 /** The most batches, and bytes of them, sent in one message when a replica catches up */
 const BATCHES_OF_MESSAGE = 200;
 const BYTES_OF_MESSAGE = 4 * 2 ** 20;
+
+/** The writer of a server that writes the first batch of a document (3.1) */
+const FIRST_WRITER = '8000000000000';
 
 /** @param {unknown} v */
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -138,20 +144,28 @@ class Document {
    */
   #taken = new Map();
   /**
-   * The highest number taken of each writer, and the user who wrote its first batch
+   * The highest number taken of each writer, and the user who wrote its first batch (none for a
+   * writer of a server)
    *
-   * @type {Map<string, { highest: number, user: string }>}
+   * @type {Map<string, { highest: number, user: string | undefined }>}
    */
   #writers = new Map();
   /** Whether it was told that the document takes no more batches */
   toldFull = false;
   #log;
 
-  /** @param {string} id @param {string} path */
-  constructor(id, path) {
+  /** @param {string} id @param {string} path @param {Operation[]} firstOperations */
+  constructor(id, path, firstOperations) {
     this.id = id;
     this.#log = new BatchLog(path);
     for (const batch of this.#log.batches) this.#index(batch);
+    if (this.serial > 0 || firstOperations.length === 0) return;
+    try {
+      this.#begin(firstOperations);
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
   get serial() {
@@ -203,12 +217,33 @@ class Document {
     this.#log.close();
   }
 
+  /**
+   * Writes the first batch of a new document, which is of the server and of no user. A process that
+   * stopped before the batch was kept left an empty file, and the next one writes it
+   *
+   * @param {Operation[]} operations
+   */
+  #begin(operations) {
+    /** @type {KeptBatch} */
+    const batch = {
+      writer: FIRST_WRITER,
+      batchNumber: 1,
+      seen: 0,
+      purpose: 'setup',
+      operations,
+      serial: 1,
+      acceptedAt: Date.now(),
+    };
+    if (!canBeSent(batch)) throw new Error('the first operations cannot be sent');
+    this.append(batch);
+  }
+
   /** @param {KeptBatch} batch */
   #index(batch) {
     const { writer, batchNumber, serial } = batch;
     const digest = Buffer.from(batchDigest(batch)).toString('hex');
     this.#taken.set(`${writer}/${batchNumber}`, { digest, serial });
-    const user = this.ownerOf(writer) ?? batch.user.id;
+    const user = this.ownerOf(writer) ?? batch.user?.id;
     this.#writers.set(writer, { highest: batchNumber, user });
   }
 }
@@ -450,17 +485,20 @@ export class Sequencer {
   /** @type {Set<Connection>} */
   #connections = new Set();
   #directory;
+  #firstOperations;
 
   /** @param {SequencerOptions} options */
   constructor({
     directory,
     schema,
+    firstOperations = [],
     authenticate,
     batchBytes = 2 ** 20,
     documentBytes = 7 * 2 ** 28,
   }) {
     this.#directory = directory;
     this.schema = schema;
+    this.#firstOperations = firstOperations;
     this.authenticate = authenticate;
     this.batchBytes = batchBytes;
     this.documentBytes = documentBytes;
@@ -479,7 +517,7 @@ export class Sequencer {
     let document = this.#documents.get(id);
     if (!document) {
       try {
-        document = new Document(id, join(this.#directory, `${id}.log`));
+        document = new Document(id, join(this.#directory, `${id}.log`), this.#firstOperations);
       } catch (error) {
         console.error(`The document ${id} cannot be opened:`, error);
         return null;

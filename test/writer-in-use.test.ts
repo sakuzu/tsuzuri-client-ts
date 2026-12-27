@@ -69,7 +69,7 @@ function byHand(server: MessageSequencer, user: string, hello: Record<string, Va
 }
 
 describe('a writer id another connection names', () => {
-  it('of the same user closes the connection that holds it, and the new one may not write it', async () => {
+  it('of the same user closes the connection that holds it, and the new one writes it once it connects again', async () => {
     const server = sequencer();
     const old = connected(server, A, { user: 'u1' });
     const viewer = connected(server, B, { user: 'u2' });
@@ -85,14 +85,79 @@ describe('a writer id another connection names', () => {
     await until(() => !viewer.presence.listOthers().has(A));
     expect(again.replica.writer).toBe(A);
     expect(again.connection.status).toBe('online');
-    // Its first batch of the writer is refused, and it writes under a new writer id
+    // Its first batch of the writer is refused: it connects again at once, and holds the writer id
     again.history.edit([figure(rid(A, 1), L1, 'V')]);
     again.connection.sendWaiting();
     await until(() => refusedAgain.some((r) => r.reason === 'writerInUse' && r.writer === A));
-    await until(() => again.replica.writer !== A);
     await settle(server, again, viewer);
-    expect(server.hub.log.some((b) => b.writer === A)).toBe(false);
-    expect(server.hub.log.at(-1)?.writer).toBe(again.replica.writer);
+    expect(refusedAgain).toHaveLength(1);
+    expect(again.replica.writer).toBe(A);
+    expect(server.hub.log.at(-1)?.writer).toBe(A);
+  });
+
+  it.each([
+    ['not taken before', false],
+    ['taken before, its answer lost', true],
+  ])('is kept by a client that connects again, a batch of it %s', async (_what, taken) => {
+    const server = sequencer();
+    const viewer = connected(server, B, { user: 'u2' });
+    const a = connected(server, A, { user: 'u1' });
+    await settle(server, a, viewer);
+    const refused = refusals(a);
+    let changes = 0;
+    a.connection.onWriterChange(() => changes++);
+    a.connection.close();
+    await server.delivered();
+    // The connection before, which the sequencer holds still
+    const before = byHand(server, 'u1', { type: 'hello', writer: A, seen: 0 });
+    a.history.edit([figure(rid(A, 1), L1, 'V')]);
+    if (taken) server.take(before, a.replica.waiting[0] as Batch);
+    a.connection.connect();
+    await until(() => a.connection.status === 'online');
+    await settle(server, a, viewer);
+    // One the log holds is answered as before
+    expect(refused).toHaveLength(taken ? 0 : 1);
+    expect(changes).toBe(0);
+    expect(a.replica.writer).toBe(A);
+    expect(server.hub.log.filter((b) => b.writer === A)).toHaveLength(1);
+    expect(viewer.replica.confirmed.getRecord(rid(A, 1))).toBeDefined();
+    // The presence that follows the batch is passed on, though the batch was refused once
+    a.presence.set({ state: { cursor: [7, 7] } }, { afterChanges: true });
+    await until(() => cursorOf(viewer, A)?.[0] === 7);
+  });
+
+  it('is kept again when the connection opened after the refusal ends for another reason', async () => {
+    const server = sequencer();
+    const a = connected(server, A, { user: 'u1' });
+    await settle(server, a);
+    const refused = refusals(a);
+    let changes = 0;
+    a.connection.onWriterChange(() => changes++);
+    const take = server.take.bind(server);
+    let takes = 0;
+    server.take = (from, batch) => {
+      // Refused, then the connection opened again is cut, then refused again, then taken
+      takes++;
+      if (takes === 2) {
+        from.drop();
+        return;
+      }
+      if (takes > 3) return take(from, batch);
+      const { writer, batchNumber } = batch;
+      from.send({
+        type: 'refused',
+        writer,
+        batchNumber,
+        retryable: false,
+        reason: 'writerInUse',
+      });
+    };
+    a.history.edit([figure(rid(A, 1), L1, 'V')]);
+    await settle(server, a);
+    expect(takes).toBe(4);
+    expect(refused).toHaveLength(2);
+    expect(changes).toBe(0);
+    expect(server.hub.log.at(-1)?.writer).toBe(A);
   });
 
   it('answers a batch the log holds as before, on a connection that took the writer over', async () => {

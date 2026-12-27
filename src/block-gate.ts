@@ -25,6 +25,7 @@
 import type { Cache } from '@sakuzu/tabane';
 import type { BlockSource } from './apply.js';
 import type { AttachOperation, Batch } from './batch.js';
+import { TsuzuriError } from './errors.js';
 
 /** Takes a file the store of blocks gave: its name, its content and the caches of its file */
 export type FileTaker = (
@@ -163,12 +164,17 @@ export class BlockGate {
    *   given ended, the file is not read again
    * @param wanted - Whether the files are still wanted: the reading ends when they are not
    * @returns Whether every file came
+   * @throws TsuzuriError (`environment`) when the source of the blocks reads no file of a snapshot
    */
   async readFiles(
     names: readonly string[],
     take: FileTaker,
     wanted: () => boolean,
   ): Promise<boolean> {
+    const source = this.#source;
+    if (!source?.readFiles) {
+      throw new TsuzuriError('environment', 'the source of the blocks reads no file of a snapshot');
+    }
     const left = new Set(names);
     let failures = 0;
     let thrown: { readonly error: unknown } | null = null;
@@ -177,8 +183,9 @@ export class BlockGate {
     while (left.size > 0) {
       if (!wanted()) return false;
       let failed = false;
+      const before = left.size;
       try {
-        await this.#source?.readFiles?.([...left], (name, content, caches) => {
+        await source.readFiles([...left], (name, content, caches) => {
           if (!wanted() || thrown) return Promise.resolve();
           left.delete(name);
           const taken = taking.then(async () => {
@@ -198,7 +205,10 @@ export class BlockGate {
       }
       await taking;
       if (thrown) throw (thrown as { readonly error: unknown }).error;
-      if (failed) {
+      if (!wanted()) return false;
+      // A source that gave none of the files left, and told no failure, is asked again after a while
+      // too
+      if (failed || left.size === before) {
         const wait = Math.min(1000 * 2 ** failures++, MAX_DELAY);
         await new Promise<void>((resolve) => this.#setTimer(resolve, wait));
       }

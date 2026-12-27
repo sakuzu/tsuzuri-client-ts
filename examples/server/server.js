@@ -5,7 +5,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { schema } from './schema.js';
+import { firstOperations, schema } from './schema.js';
 import { Sequencer } from './sequencer.js';
 
 // Two users to try it. In your program, check a token of your own here: a signed one that is
@@ -18,6 +18,7 @@ const USERS = new Map([
 const sequencer = new Sequencer({
   directory: process.env.DATA ?? fileURLToPath(new URL('data', import.meta.url)),
   schema,
+  firstOperations,
   authenticate: (credential, _document) => {
     const user = typeof credential === 'string' ? USERS.get(credential) : undefined;
     return user ? { user, readOnly: false } : null;

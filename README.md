@@ -107,8 +107,9 @@ In a program, a `Connection` over a WebSocket takes the place of `MemoryClient` 
 
 ## Limits
 
-- The document is in memory. The package saves only the edits that have no serial yet and those that
-  failed, in a store you give it
+- The document is in memory, its records in columns: 100,000 small shapes with their fields take
+  about 20 MB. The package saves only the edits that have no serial yet and those that failed, in a
+  store you give it
 - It writes the blocks of an import, and reads those of a snapshot. Making a snapshot is the work of
   the server
 - An undo takes back the steps of this instance. The history is not saved

@@ -305,7 +305,27 @@ function handClient(
       readOnly: false,
     });
   };
+  /**
+   * Refuses a batch of the writer as of a writer in use, on the connection of now, then on the one
+   * the client opens at once under the same writer id: it takes a new one then
+   */
+  const refuseWriterTwice = async (batchNumber: number) => {
+    const refused = {
+      type: 'refused',
+      writer: A,
+      batchNumber,
+      retryable: false,
+      reason: 'writerInUse',
+    };
+    const { opened } = transport;
+    transport.tell(refused);
+    expect(replica.writer).toBe(A);
+    runTimers();
+    await welcome(opened + 1);
+    transport.tell(refused);
+  };
   return {
+    refuseWriterTwice,
     replica,
     history,
     transport,
@@ -646,13 +666,7 @@ describe('a writer change of a connection with a local store', () => {
     c.connection.sendWaiting();
     // Kept for the writer, not put in the store yet
     c.replica.refuse(1, false, 'invalid');
-    c.transport.tell({
-      type: 'refused',
-      writer: A,
-      batchNumber: 2,
-      retryable: false,
-      reason: 'writerInUse',
-    });
+    await c.refuseWriterTwice(2);
     const writer = c.replica.writer;
     expect(writer).not.toBe(A);
     expect(store.calls).toEqual([
@@ -698,13 +712,7 @@ describe('a writer change of a connection with a local store', () => {
         reason: 'invalid',
       });
       c.transport.tell({ type: 'accepted', writer: A, batchNumber: 2, serial: 2 });
-      c.transport.tell({
-        type: 'refused',
-        writer: A,
-        batchNumber: 3,
-        retryable: false,
-        reason: 'writerInUse',
-      });
+      await c.refuseWriterTwice(3);
       const writer = c.replica.writer;
       expect(writer).not.toBe(A);
       expect(store.of({ writer: A, batchNumber: 2 })).toEqual([
@@ -732,13 +740,7 @@ describe('a writer change of a connection with a local store', () => {
       // Kept as accepted: it waits for its serial, under the writer before
       replica.holding = true;
       c.transport.tell({ type: 'accepted', writer: A, batchNumber: 1, serial: 2 });
-      c.transport.tell({
-        type: 'refused',
-        writer: A,
-        batchNumber: 2,
-        retryable: false,
-        reason: 'writerInUse',
-      });
+      await c.refuseWriterTwice(2);
       const writer = replica.writer;
       expect(writer).not.toBe(A);
       expect(replica.waiting.map(key)).toEqual([`${A}/1`, `${writer}/1`]);

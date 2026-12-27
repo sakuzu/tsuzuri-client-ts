@@ -246,7 +246,7 @@ export {
   type SnapshotRows,
   valueOfField,
 } from './store.js';
-export { readStoreBlock, writeStoreBlock } from './store-files.js';
+export { readStoreBlock, readStoreBlockInTasks, writeStoreBlock } from './store-files.js';
 export {
   type BlockSummary,
   type CharacterSummary,
@@ -260,6 +260,7 @@ export {
   summaryDigest,
   type TextSummary,
 } from './summary.js';
+export { TaskSlicer, type TaskSlicerOptions, taskSlicer } from './task-slicer.js';
 export type { TextCharacter, TextTable } from './text.js';
 export { DEFAULT_TIMEOUT_MS } from './time-limit.js';
 export {

@@ -222,9 +222,10 @@ function createClient({ createSocket, ...options }: ClientOptions) {
 
 Every program needs these listeners. The history follows the batches as they come, and an edit that
 was refused must leave it, and the screen. When the sequencer says that the writer id is in use, the
-connection takes a new one by itself: the records of the edits without a serial get new ids, and the
-numbers of new records go on from where the change left them. The undo steps are lost when the id
-collided with that of another writer.
+connection opens again under the same id once, since what holds it is most often its own connection
+before. When it is refused again, it takes a new id by itself: the records of the edits without a
+serial get new ids, and the numbers of new records go on from where the change left them. The undo
+steps are lost when the id collided with that of another writer.
 
 The package has no server. For your program, you write a sequencer that speaks
 [the messages of the protocol](https://github.com/sakuzu/tsuzuri/blob/main/spec/protocol.md#11-connection)
@@ -572,6 +573,10 @@ A `load` or a `readFiles` that rejects is called again after a while, 1 second a
 later, and the document waits for it. This is told to no listener, so report it in the store, as
 above.
 
+A server that has snapshots needs a store with `readFiles`. Without it, the connection cannot open a
+snapshot: `onError` tells a `TsuzuriError` of the code `environment`, once, and the connection stays
+`closed` until you call `connect`.
+
 This store makes an object of every row. A program with very many rows keeps the columns instead,
 and makes a row only when `getRow` asks for it.
 
@@ -654,7 +659,15 @@ digests a snapshot holds. The manifest that lists its blocks is of Tabane (`writ
 [the protocol](https://github.com/sakuzu/tsuzuri/blob/main/spec/protocol.md#131-snapshots) says what
 it holds.
 
-The state is in memory, as the default of the `Replica`. A program that keeps the document in tables
+The state is in memory, as the default of the `Replica`. The connection keeps it small: it folds the
+records that batches changed into columns, a page at a time, a second after the last batch, or sooner
+when more than 8,192 wait. It folds, applies the batches and reads the files of a snapshot for 50 ms
+at a time, and then lets the page draw. Work of your own on the same thread can share these times
+with `taskSlicer`: `await taskSlicer.pause()` between two parts of it waits only when the 50 ms are
+used. A program that applies batches without a connection calls `foldRecords(schema)` of the
+`MemoryRulesState` itself, once per page, until it returns `false`.
+
+A program that keeps the document in tables
 of its own gives the connection `openDocument`, which takes the blocks of the snapshot as they come
 and returns a state of yours ([DocumentOpening][document-opening], [RulesState][rules-state]).
 

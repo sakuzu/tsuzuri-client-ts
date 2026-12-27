@@ -215,6 +215,103 @@ describe('the example of a server', () => {
     expect(new Set(digests).size).toBe(1);
   }, 15_000);
 
+  it('writes the first batch of a new document, once', async () => {
+    const operations: Operation[] = [
+      {
+        type: 'create',
+        id: '0000000000000-0',
+        kind: 'note',
+        place: { parent: null, key: 'V' },
+        fields: { text: 'Welcome' },
+      },
+    ];
+    const start = () => {
+      sequencer = new Sequencer({
+        directory,
+        schema: SCHEMA,
+        firstOperations: operations,
+        authenticate: (user) => ({ user: String(user) }),
+      });
+    };
+    // A process that stopped before the batch was kept left an empty file
+    writeFileSync(join(directory, `${DOCUMENT}.log`), '');
+    start();
+    const first = raw();
+    await first.send(hello());
+    const told = first.answers.slice(1);
+    expect(told).toEqual([
+      {
+        type: 'batches',
+        batches: [
+          {
+            writer: '8000000000000',
+            batchNumber: 1,
+            seen: 0,
+            purpose: 'setup',
+            operations,
+            serial: 1,
+            acceptedAt: expect.any(Number),
+          },
+        ],
+      },
+    ]);
+    // The batches of the users follow it, in this process and in the next
+    await first.send(batch(1));
+    expect(first.answers.at(-1)).toMatchObject({ type: 'accepted', serial: 2 });
+    first.end();
+    sequencer.close();
+    start();
+    const a = client('ann');
+    await settled(2, a);
+    expect(a.textOf('0000000000000-0')).toBe('Welcome');
+    const id = a.note('after');
+    await settled(3, a);
+    expect(a.textOf(id)).toBe('after');
+    const again = raw();
+    await again.send(hello({ writer: V }));
+    const batches = again.answers.slice(1).flatMap((m) => m.batches as { writer: string }[]);
+    expect(batches.map((b) => b.writer)).toEqual(['8000000000000', W, a.replica.writer]);
+    expect([batches[0]]).toEqual(told[0]?.batches);
+  });
+
+  it('opens no document whose first batch cannot be sent, and keeps nothing of it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    sequencer = new Sequencer({
+      directory,
+      schema: SCHEMA,
+      firstOperations: [{ type: 'create', unknown: undefined }] as unknown as Operation[],
+      authenticate: () => ({ user: 'ann' }),
+    });
+    const c = raw();
+    await c.send(hello());
+    expect(c.answers).toEqual([{ type: 'closing', reason: 'unavailable', retryable: true }]);
+    expect(readFileSync(join(directory, `${DOCUMENT}.log`))).toHaveLength(0);
+  });
+
+  it('takes the schema and the first operations of a file, and has its own without one', async () => {
+    const path = '../examples/server/schema.js';
+    const load = async (file: string | undefined) => {
+      vi.stubEnv('DOCUMENT_FILE', file);
+      vi.resetModules();
+      return (await import(path)) as typeof import('../examples/server/schema.js');
+    };
+    try {
+      expect(await load(undefined)).toMatchObject({ schema: SCHEMA, firstOperations: [] });
+      const file = join(directory, 'document.json');
+      const given = {
+        schema: { ...SCHEMA, name: 'example.other' },
+        firstOperations: [{ type: 'create', id: '0000000000000-0', kind: 'note' }],
+      };
+      writeFileSync(file, JSON.stringify(given));
+      expect(await load(file)).toMatchObject(given);
+      writeFileSync(file, JSON.stringify({ schema: { name: 'example.other' } }));
+      await expect(load(file)).rejects.toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
   it('gives one serial to a batch sent again', async () => {
     const a = client('ann');
     await until(() => a.connection.status === 'online');

@@ -490,6 +490,9 @@ export class MessageSequencer {
       });
       if (!retryable) this.refusedForGood(from, batch.writer, batch.batchNumber);
     };
+    // A batch refused as of a writer in use comes again under its number, and the presence that
+    // follows it is passed on once it is kept
+    this.#refused.delete(`${batch.writer}/${batch.batchNumber}`);
     // A writer it does not write: a batch the log holds is answered as before
     if (
       from.inUse.has(batch.writer) &&

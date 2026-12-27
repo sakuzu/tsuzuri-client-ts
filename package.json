@@ -83,7 +83,7 @@
   },
   "dependencies": {
     "@hpcc-js/wasm-zstd": "1.16.2",
-    "@sakuzu/tabane": "^1.0.0"
+    "@sakuzu/tabane": "^1.1.0"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",

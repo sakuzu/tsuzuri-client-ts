@@ -1074,11 +1074,19 @@ export class MemoryRulesState implements RulesState {
   /** The rows of a snapshot put whole, and those of the records folded */
   readonly #snapshotRows = new SnapshotRowsIndex();
   /** The records to be folded */
-  readonly #folder = new RecordFolder();
+  readonly #folder: RecordFolder;
   /** The rows each attach it holds was put with, when it was put with them */
   readonly #sources = new SourceRows();
   /** The rows of each block that are not as the block made them ({@link listChangedRows}) */
   readonly #apart = new Map<string, Set<number>>();
+
+  /**
+   * @param schema - The schema of the document, which tells the records that can be folded
+   *   ({@link unfoldedCount}): it is read of {@link foldRecords} when omitted
+   */
+  constructor(schema?: Schema) {
+    this.#folder = new RecordFolder(schema ?? null);
+  }
 
   getRecord(id: string): DocumentRecord | undefined {
     return this.#records.get(id) ?? this.#rows.record(id) ?? this.#snapshotRows.record(id);

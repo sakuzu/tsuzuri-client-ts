@@ -111,7 +111,7 @@ export interface DocumentOpening {
  * none
  */
 export function memoryOpening(snapshot: Snapshot | null, schema: Schema): DocumentOpening {
-  const state = snapshot ? snapshotState(snapshot, schema) : new MemoryRulesState();
+  const state = snapshot ? snapshotState(snapshot, schema) : new MemoryRulesState(schema);
   return {
     putBlock: (block, rowBlocks) => putSnapshotBlock(state, schema, block, rowBlocks),
     ...(snapshot && {

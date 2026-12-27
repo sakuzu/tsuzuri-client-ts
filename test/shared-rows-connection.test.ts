@@ -25,7 +25,7 @@ import {
   snapshotState,
 } from '../src/snapshot.js';
 import type { BlockRows, RulesState } from '../src/store.js';
-import { readStoreBlock, writeStoreBlock } from '../src/store-files.js';
+import { readStoreBlock, readStoreBlockInTasks, writeStoreBlock } from '../src/store-files.js';
 import { summarize, summaryDigest } from '../src/summary.js';
 import { A, B, C, DRAWING, L1, rid } from './scenarios/common.js';
 import { connected, idle, sequencer, settle, until } from './support/connected.js';
@@ -36,7 +36,7 @@ import { type SnapshotParts, sharedSnapshot, snapshotFiles } from './support/sha
 // to see when it reads one
 vi.mock('../src/store-files.js', async (original) => {
   const actual = await original<typeof import('../src/store-files.js')>();
-  return { ...actual, readStoreBlock: vi.fn(actual.readStoreBlock) };
+  return { ...actual, readStoreBlockInTasks: vi.fn(actual.readStoreBlockInTasks) };
 });
 
 const digestOf = (state: RulesState) => summaryDigest(summarize(state));
@@ -205,13 +205,13 @@ describe('a connection that opens from a snapshot that shares rows', () => {
     const b = client(B, { openDocument: rows.openDocument });
     await settle(server, a, b);
     expect(rows.calls).toEqual([`own ${own}`, `rows ${one}`, `rows ${two}`, 'finish']);
-    vi.mocked(readStoreBlock).mockClear();
+    vi.mocked(readStoreBlockInTasks).mockClear();
     const files = product('files');
     const c = client(C, { openDocument: files.openDocument });
     await settle(server, a, c);
     expect(files.calls).toEqual([`own ${own}`, `file ${one}`, `file ${two}`, 'finish']);
     // The block of the snapshot only, which the product takes as rows
-    expect(readStoreBlock).toHaveBeenCalledTimes(1);
+    expect(readStoreBlockInTasks).toHaveBeenCalledTimes(1);
   });
 
   it('waits for a shared block that cannot be fetched, and fetches it again', async () => {

@@ -13,6 +13,28 @@ It implements Tsuzuri 1.0.0, as 1.0.0 does. It adds:
   written in, and check that it exchanges the messages of the protocol as the specification says.
   `docs/server.md` tells how to use them. They do not check snapshots, blocks and some other parts,
   which their report names
+- A document in memory takes much less of it. `MemoryRulesState` folds the records the batches
+  changed into columns (`foldRecords`, `unfoldedCount`, `columnRowCount`), and reads of a snapshot
+  only the fields asked for. A `Connection` tells it when to: a second after the last batch, and
+  sooner when many records wait. The document is the same
+- `TaskSlicer`, and `taskSlicer` the thread shares: work done 50 ms at a time. A `Connection` applies
+  the batches, folds the records and reads the files of a snapshot so (its option `slicer`), and the
+  page draws in between. `readStoreBlockInTasks` reads the file of a block so
+- `valueOfField` gives the value of one field of a record, without reading the others
+- The example of a server takes the schema of a product, and what to write first into a new document,
+  from a file (`DOCUMENT_FILE`)
+
+It changes:
+
+- A `Connection` whose batch is refused with `writerInUse` connects again once under the same writer
+  id, and takes a new one only when it is refused again: a connection that failed and came back
+  before the sequencer knew no longer loses its writer id
+- A `Connection` told to open a snapshot, whose store of blocks has no `readFiles`, tells one error
+  of the code `environment` and closes. Before, it asked again and again without an end, and held
+  the thread
+- `MessageSequencer` of `@sakuzu/tsuzuri-client/testing` passes on the presences that follow a batch
+  it refused and then took
+- It needs `@sakuzu/tabane` 1.1.0
 
 ## [1.0.0] - 2026-12-26
 

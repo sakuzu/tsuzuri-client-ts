@@ -69,17 +69,22 @@ interface FoldedRow {
 export class RecordFolder {
   /** The ids of the records put since they were last folded that may be rows */
   readonly #waiting = new Set<string>();
-  /** The kinds whose records are never rows, of the schema last folded with */
-  readonly #never = new Set<string>();
-  #schema: Schema | null = null;
+  /** The schema of the document, when it is known: it tells the kinds whose records are never rows */
+  #schema: Schema | null;
   /** The ids sorted by kind, parent and key, and the next of them */
   #sorted: string[] = [];
   #next = 0;
 
+  constructor(schema: Schema | null) {
+    this.#schema = schema;
+  }
+
   /** Notes a record that was put (undefined for one taken away) */
   note(id: string, record: DocumentRecord | undefined): void {
     const may =
-      record?.place && !this.#never.has(record.kind) && !(record.texts && record.texts.size > 0);
+      record?.place &&
+      (!this.#schema || hasRows(this.#schema, record.kind)) &&
+      !(record.texts && record.texts.size > 0);
     if (may) this.#waiting.add(id);
     else this.#waiting.delete(id);
   }
@@ -96,10 +101,7 @@ export class RecordFolder {
 
   /** Folds the next records: the pages made of them (more than one only when one cannot be made) */
   fold(schema: Schema, state: FoldState): FoldedPage[] {
-    if (this.#schema !== schema) {
-      this.#schema = schema;
-      this.#never.clear();
-    }
+    this.#schema = schema;
     if (this.#next >= this.#sorted.length) this.#sort(schema, state);
     const rows: FoldedRow[] = [];
     let kind: string | null = null;
@@ -165,9 +167,7 @@ export class RecordFolder {
     const kinds = new Set<string>();
     const add = (id: string) => {
       const record = state.getRecord(id);
-      const k = record && getOwn(schema.kinds, record.kind);
-      if (!record?.place || !k?.columns || k.bulk !== true) {
-        if (record && !(k?.columns && k.bulk === true)) this.#never.add(record.kind);
+      if (!record?.place || !hasRows(schema, record.kind)) {
         this.#waiting.delete(id);
         return;
       }
@@ -191,6 +191,12 @@ export class RecordFolder {
     this.#sorted = list.map((x) => x.id);
     this.#next = 0;
   }
+}
+
+/** Whether the records of a kind may be rows of a snapshot */
+function hasRows(schema: Schema, kind: string): boolean {
+  const k = getOwn(schema.kinds, kind);
+  return k?.bulk === true && k.columns !== undefined;
 }
 
 function compare(a: string, b: string): number {

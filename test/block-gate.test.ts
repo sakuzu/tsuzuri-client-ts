@@ -280,4 +280,59 @@ describe('the files of a snapshot, read through the gate', () => {
     expect(await gate.readFiles(['a', 'b'], take, () => wanted)).toBe(false);
     expect(taken).toEqual(['a']);
   });
+
+  it('ends without another wait once the files are no longer wanted, the source having failed', async () => {
+    let wanted = true;
+    const { gate, seen } = gateOf({ awaits: true, failAt: 1 });
+    const take: FileTaker = async () => {
+      wanted = false;
+    };
+    expect(await gate.readFiles(['a', 'b'], take, () => wanted)).toBe(false);
+    expect(seen).toEqual(['read:ab']);
+  });
+
+  it('asks again, after a while, a source that gave no file and told no failure', async () => {
+    let asked = 0;
+    const waits: number[] = [];
+    const gate = new BlockGate(
+      {
+        getRows: () => undefined,
+        readFiles: async (names, take) => {
+          if (++asked > 2) for (const name of names) await take(name, FILE, []);
+        },
+      },
+      () => {},
+      (task, ms) => {
+        waits.push(ms);
+        setTimeout(task, 0);
+      },
+    );
+    const taken: string[] = [];
+    const take: FileTaker = async (name) => {
+      taken.push(name);
+    };
+    expect(await gate.readFiles(['a'], take, () => true)).toBe(true);
+    expect(taken).toEqual(['a']);
+    expect(waits).toEqual([1000, 2000]);
+  });
+
+  it('are refused by a source that reads no file of a snapshot, and by no source', async () => {
+    for (const source of [{ getRows: () => undefined }, null]) {
+      const gate = new BlockGate(
+        source,
+        () => {},
+        () => {},
+      );
+      expect(gate.readsFiles).toBe(false);
+      await expect(
+        gate.readFiles(
+          ['a'],
+          async () => {},
+          () => true,
+        ),
+      ).rejects.toMatchObject({
+        code: 'environment',
+      });
+    }
+  });
 });

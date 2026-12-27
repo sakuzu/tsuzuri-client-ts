@@ -545,7 +545,7 @@ export class Replica {
     checkExtensions(o.schema);
     this.#writer = o.writer;
     this.schema = o.schema;
-    this.#confirmed = o.confirmed ?? new MemoryRulesState();
+    this.#confirmed = o.confirmed ?? new MemoryRulesState(o.schema);
     this.#members = extensionsOf(o.schema).batchMembers;
     this.#shown = this.#newShown(this.#confirmed);
     this.#blocks = o.blocks;

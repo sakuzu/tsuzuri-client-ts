@@ -248,7 +248,7 @@ export function summaryDigest(summary: Summary): string {
 
 /** The state a summary describes (a snapshot, for instance), in memory */
 export function loadSummary(summary: Summary, schema: Schema): MemoryRulesState {
-  const store = new MemoryRulesState();
+  const store = new MemoryRulesState(schema);
   store.serial = summary.serial;
   for (const rs of summary.records) {
     const r: DocumentRecord = {

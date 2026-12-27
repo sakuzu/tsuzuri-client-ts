@@ -23,11 +23,15 @@ import { Zstd } from '@hpcc-js/wasm-zstd';
 import {
   type Block,
   type BlockFile,
+  type Cache,
   type Compressor,
+  type Page,
   packBlock,
   readBlockFile,
+  readBlockFilePages,
   unpackFile,
 } from '@sakuzu/tabane';
+import { type TaskSlicer, taskSlicer } from './task-slicer.js';
 
 /** The compressor of the parts, as zstd is loaded */
 let loading: Promise<Compressor> | null = null;
@@ -65,6 +69,33 @@ export async function readStoreFile(file: Uint8Array): Promise<Uint8Array> {
  */
 export async function readStoreBlock(file: Uint8Array): Promise<BlockFile> {
   return readBlockFile(file, { compressor: await zstdCompressor() });
+}
+
+/**
+ * The file of a block of rows, read as {@link readStoreBlock} reads it, one row block at a time:
+ * the rest of it is read in another task when the task of now used its time, so that a page draws
+ * between them however large the block is
+ *
+ * @param slicer - Tells when a task used its time ({@link taskSlicer} when omitted)
+ * @throws as {@link readStoreBlock} does
+ */
+export async function readStoreBlockInTasks(
+  file: Uint8Array,
+  slicer: TaskSlicer = taskSlicer,
+): Promise<BlockFile> {
+  const reading = readBlockFilePages(file, { compressor: await zstdCompressor() });
+  const pages: Page[] = [];
+  let caches: readonly Cache[] = [];
+  for (;;) {
+    await slicer.pause();
+    const read = reading.next();
+    if (read.done) {
+      caches = read.value;
+      break;
+    }
+    pages.push(read.value);
+  }
+  return { pages, caches: [...caches] };
 }
 
 /**

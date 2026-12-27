@@ -41,8 +41,9 @@ import { useReplicaRules } from '../src/rules.js';
 import { isBulkKind } from '../src/schema.js';
 import { openSnapshot, putSnapshotBlock, type Snapshot, snapshotState } from '../src/snapshot.js';
 import type { DocumentRecord, RulesState } from '../src/store.js';
-import { readStoreBlock } from '../src/store-files.js';
+import { readStoreBlockInTasks } from '../src/store-files.js';
 import { recordSummary, summarize } from '../src/summary.js';
+import { TaskSlicer } from '../src/task-slicer.js';
 import { MemoryClient, MemorySequencer, type MessageSequencer } from '../src/testing.js';
 import { createSocketTransport, type Transport } from '../src/transport.js';
 import type { Message } from '../src/wire.js';
@@ -55,7 +56,7 @@ import { protocolRules } from './support/replica-rules.js';
 // to see when it reads one
 vi.mock('../src/store-files.js', async (original) => {
   const actual = await original<typeof import('../src/store-files.js')>();
-  return { ...actual, readStoreBlock: vi.fn(actual.readStoreBlock) };
+  return { ...actual, readStoreBlockInTasks: vi.fn(actual.readStoreBlockInTasks) };
 });
 
 /**
@@ -163,6 +164,7 @@ async function snapshotOf(
   state: RulesState,
   name: string,
   files: Map<string, Uint8Array>,
+  rowsOfPage?: number,
 ): Promise<SnapshotReference> {
   const records = summarize(state).records;
   const inline = records
@@ -176,6 +178,7 @@ async function snapshotOf(
       stem: '',
       columns: snapshotColumns('figure'),
       rows: figures.map((id) => snapshotRow(DRAWING, state.getRecord(id) as DocumentRecord)),
+      ...(rowsOfPage !== undefined && { targetRows: rowsOfPage }),
     });
     const entry = await manifestEntryOf(block);
     files.set(entry.digest, packBlock(block, { compressor: ZSTD }));
@@ -980,12 +983,12 @@ describe('the files of the blocks of a snapshot', () => {
   it('are given to the product that reads them itself, and read by the connection otherwise', async () => {
     const { server, a, files } = await setup();
     const reads = product(() => 'reads');
-    vi.mocked(readStoreBlock).mockClear();
+    vi.mocked(readStoreBlockInTasks).mockClear();
     const b = connected(server, B, { blocks: storeOf(files), openDocument: reads.openDocument });
     await settle(server, a, b);
     expect(reads.calls).toEqual(['putBlockFile']);
     // The product that reads the files itself reads them where it chooses: the connection does not
-    expect(readStoreBlock).not.toHaveBeenCalled();
+    expect(readStoreBlockInTasks).not.toHaveBeenCalled();
     const name = [...files.keys()].find((n) => n !== 'n1') as string;
     expect(reads.given).toEqual([{ file: files.get(name), caches: [] }]);
     expect(b.replica.confirmed.getRecord(rid(A, 2))).toBeDefined();
@@ -993,8 +996,57 @@ describe('the files of the blocks of a snapshot', () => {
     const c = connected(server, C, { blocks: storeOf(files), openDocument: not.openDocument });
     await settle(server, a, c);
     expect(not.calls).toEqual(['putBlock']);
-    expect(readStoreBlock).toHaveBeenCalledTimes(1);
+    expect(readStoreBlockInTasks).toHaveBeenCalledTimes(1);
     expect(c.replica.confirmed.getRecord(rid(A, 2))).toBeDefined();
+  });
+
+  it('are read a page after another in tasks, into the same document', async () => {
+    const { server, a, files } = await setup();
+    a.history.edit(Array.from({ length: 200 }, (_, i) => figure(rid(A, i + 3), L1, `W${i + 1}1`)));
+    await settle(server, a);
+    server.snapshot = await snapshotOf(a.replica.confirmed, 'n2', files, 10);
+    let now = 0;
+    let tasks = 0;
+    const slicer = new TaskSlicer({ sliceMs: 1, getTime: () => now++ });
+    const post = slicer.post.bind(slicer);
+    slicer.post = (task) => {
+      tasks++;
+      post(task);
+    };
+    const b = connected(server, B, { blocks: storeOf(files), slicer });
+    await settle(server, a, b);
+    expect(tasks).toBeGreaterThanOrEqual(10);
+    expect(summarize(b.replica.confirmed)).toEqual(summarize(a.replica.confirmed));
+  });
+
+  it('not read by the source of the blocks are told once, and the connection stays closed until connect', async () => {
+    const { server, a } = await setup();
+    const waits: number[] = [];
+    const b = connected(server, B, {
+      blocks: { getRows: () => undefined },
+      setTimer: (task, ms) => {
+        waits.push(ms);
+        setTimeout(task, 1);
+      },
+    });
+    const errors: [unknown, ErrorSource][] = [];
+    b.connection.onError((error, source) => errors.push([error, source]));
+    // It names no `openFromSnapshot`, and builds the document from the batches
+    await settle(server, a, b);
+    expect(errors).toEqual([]);
+    const waited = waits.length;
+    server.resetOf(B, server.snapshot);
+    await until(() => b.connection.status === 'closed');
+    await idle(20);
+    expect(b.connection.status).toBe('closed');
+    expect(errors.map(([error, source]) => [(error as TsuzuriError).code, source])).toEqual([
+      ['environment', 'snapshot'],
+    ]);
+    expect(waits).toHaveLength(waited);
+    // What it held is as it was
+    expect(b.replica.confirmed.getRecord(rid(A, 2))).toBeDefined();
+    b.connection.connect();
+    await settle(server, a, b);
   });
 
   it('a file of a block that cannot be read ends the connection, which opens again', async () => {

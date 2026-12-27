@@ -89,7 +89,10 @@ export function connected(
     /** The replica of the client (a `Replica` of the writer when omitted) */
     readonly replica?: Replica;
   } & Partial<
-    Pick<ConnectionOptions, 'getCredential' | 'setTimer' | 'adopted' | 'blocks' | 'openDocument'>
+    Pick<
+      ConnectionOptions,
+      'getCredential' | 'setTimer' | 'adopted' | 'blocks' | 'openDocument' | 'slicer'
+    >
   > = {},
 ): Connected {
   const replica = options.replica ?? new Replica({ schema: options.schema ?? DRAWING, writer });
@@ -114,6 +117,7 @@ export function connected(
     ...(options.localBatches && { localBatches: options.localBatches }),
     ...(options.adopted && { adopted: options.adopted }),
     ...(options.blocks && { blocks: options.blocks }),
+    ...(options.slicer && { slicer: options.slicer }),
     ...(options.openDocument && { openDocument: options.openDocument }),
   });
   connection.onReceived((r) => history.receive(r));

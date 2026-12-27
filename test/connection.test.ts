@@ -394,10 +394,23 @@ describe('a connection to a sequencer', () => {
     expect(fieldsOf(b, id)?.get('p.at')).toEqual(at);
   });
 
-  it('takes a new writer id when another connection holds its own, and connects with it', async () => {
+  it('takes a new writer id when its own is refused as in use twice in a row, and connects with it', async () => {
     const server = sequencer();
-    const a = connected(server, A);
+    const a = connected(server, B);
     await settle(server, a);
+    // Whichever connection sends them, the batches of the writer are refused
+    const take = server.take.bind(server);
+    server.take = (from, batch) => {
+      if (batch.writer !== A) return take(from, batch);
+      const { writer, batchNumber } = batch;
+      from.send({
+        type: 'refused',
+        writer,
+        batchNumber,
+        retryable: false,
+        reason: 'writerInUse',
+      });
+    };
     const twin = connected(server, A, { connect: false });
     const made = rid(A, 1);
     // Written before it connected: a layer at the root
@@ -413,7 +426,7 @@ describe('a connection to a sequencer', () => {
     const writer = twin.replica.writer;
     expect(writer).not.toBe(A);
     const hellos = server.received.filter((m) => m.type === 'hello').map((m) => m.writer);
-    expect(hellos[hellos.length - 1]).toBe(writer);
+    expect(hellos).toEqual([B, A, A, writer]);
     // The record it made has the id of its new writer, on both
     const again = rid(writer, 1);
     expect(a.replica.confirmed.getRecord(again)).toBeDefined();

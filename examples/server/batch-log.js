@@ -24,8 +24,8 @@ import { decodeBatch, encodeBatch } from '@sakuzu/tsuzuri-client';
 
 /**
  * @typedef {import('@sakuzu/tsuzuri-client').SequencedBatch & {
- *   acceptedAt: number, user: { id: string, verified: boolean },
- * }} KeptBatch A batch with what the sequencer added to it (6.2)
+ *   acceptedAt: number, user?: { id: string, verified: boolean },
+ * }} KeptBatch A batch with what the sequencer added to it (6.2): no user for a batch of a server
  */
 
 const HEAD = 40;

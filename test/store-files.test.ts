@@ -27,7 +27,13 @@ import { recordId } from '../src/ids.js';
 import { writeImportBlocks } from '../src/import-blocks.js';
 import { sha256 } from '../src/sha256.js';
 import { readSnapshot } from '../src/snapshot.js';
-import { readStoreBlock, readStoreFile, writeStoreBlock } from '../src/store-files.js';
+import {
+  readStoreBlock,
+  readStoreBlockInTasks,
+  readStoreFile,
+  writeStoreBlock,
+} from '../src/store-files.js';
+import { TaskSlicer } from '../src/task-slicer.js';
 import { toHex } from '../src/util.js';
 import { vectorSchema } from './scenarios/common.js';
 
@@ -109,6 +115,27 @@ describe('the files of the store of blocks', () => {
       expect(s.summaryDigest).toBe('s');
     }
     expect(methods(packFile(content, { partEnds: [], compressor: ZSTD }))).toEqual(['zstd']);
+  });
+
+  it('are read in tasks, a page after another, into what reading them at once gives', async () => {
+    const file = packBlock(block(), {
+      compressor: ZSTD,
+      caches: [{ part: 1, name: 'test', content: new Uint8Array([1, 2, 3]) }],
+    });
+    const want = await readStoreBlock(file);
+    expect(want.pages.length).toBeGreaterThan(2);
+    let now = 0;
+    let tasks = 0;
+    const slicer = new TaskSlicer({ sliceMs: 1, getTime: () => now++ });
+    const post = slicer.post.bind(slicer);
+    slicer.post = (task) => {
+      tasks++;
+      post(task);
+    };
+    expect(await readStoreBlockInTasks(file, slicer)).toEqual(want);
+    // A task is over the second time it is asked: it reads one page
+    expect(tasks).toBeGreaterThan(want.pages.length / 2 - 1);
+    await expect(readStoreBlockInTasks(new Uint8Array([1, 2, 3]))).rejects.toThrow();
   });
 
   it('refuses what is not a file, a part that does not decompress to its length, and a broken part', async () => {
