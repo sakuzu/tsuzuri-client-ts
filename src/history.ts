@@ -214,8 +214,11 @@ export interface StepNaming {
   ): T[] | undefined;
   /** An operation made again under a new writer id ({@link Replica.changeWriter}) */
   remap(op: Operation, map: IdMap): Operation;
-  /** A key with the records and the elements a change of the writer made again */
-  remapKey(key: string, recordIds: ReadonlyMap<string, string>, map: IdMap): string;
+  /**
+   * A key with the records and the elements a change of the writer made again: several, when it made
+   * again some of the records of the key only
+   */
+  remapKey(key: string, recordIds: ReadonlyMap<string, string>, map: IdMap): readonly string[];
   /** What the target of a key is: every element of a field, one element, or another */
   kindOf(key: string): 'whole' | 'element' | 'other';
   /** The key of every element of a field of a record */
@@ -1827,13 +1830,13 @@ export class UndoHistory {
     const naming = this.#naming;
     const remapOp = (op: Operation) => this.#remap(op, map);
     // A key of a target taken back by naming the step: its records and elements made again
-    const remapKey = (key: string): string =>
-      naming ? naming.remapKey(key, change.recordIds, map) : key;
+    const remapKey = (key: string): readonly string[] =>
+      naming ? naming.remapKey(key, change.recordIds, map) : [key];
     const remapIntent = (it: Intent): Intent => {
       if (it.type === 'operation') {
         return { type: 'operation', operation: remapOp(it.operation) };
       }
-      if (it.type === 'step') return { type: 'step', keys: it.keys.map(remapKey) };
+      if (it.type === 'step') return { type: 'step', keys: it.keys.flatMap(remapKey) };
       return {
         ...it,
         id: change.recordIds.get(it.id) ?? it.id,
@@ -1852,20 +1855,25 @@ export class UndoHistory {
       by: refOf(m.by),
     });
     /** The keys of the targets of the steps that have other ones, by those before */
-    const keysOf = new Map<Step, Map<TargetKey, TargetKey>>();
+    const keysOf = new Map<Step, Map<TargetKey, readonly TargetKey[]>>();
     const removed: Step[] = [];
     const cut: [StepTag, StepTag][] = [];
     const cutSteps = new Map<Step, Step>();
     const follow = (list: Step[]) => {
       for (let i = list.length - 1; i >= 0; i--) {
         const s = list[i] as Step;
-        const keys = new Map<TargetKey, TargetKey>();
-        s.targets = targetsOf(s).map((t) => {
+        const keys = new Map<TargetKey, readonly TargetKey[]>();
+        s.targets = targetsOf(s).flatMap((t) => {
           const undo = remapIntent(t.undo);
-          const key =
-            typeof t.key === 'string' ? remapKey(t.key) : (intentKey(undo, s.keys) ?? t.key);
-          if (key !== t.key) keys.set(t.key, key);
-          return { ...t, ...remapMarks(t), key, undo };
+          const now =
+            typeof t.key === 'string' ? remapKey(t.key) : [intentKey(undo, s.keys) ?? t.key];
+          if (now.length !== 1 || now[0] !== t.key) keys.set(t.key, now);
+          return now.map((key) => ({
+            ...t,
+            ...remapMarks(t),
+            key,
+            undo: undo.type === 'step' ? { type: 'step' as const, keys: [key as string] } : undo,
+          }));
         });
         if (keys.size > 0) keysOf.set(s, keys);
         if (s.writer !== change.previous) continue;
@@ -1880,7 +1888,12 @@ export class UndoHistory {
             p.spread,
             [...p.intents].map(remapIntent),
           );
-          if (p.redone) part.redone = new Map([...p.redone].map(([k, v]) => [keys.get(k) ?? k, v]));
+          if (p.redone)
+            part.redone = new Map(
+              [...p.redone].flatMap(([k, v]) =>
+                (keys.get(k) ?? [k]).map((now) => [now, v] as const),
+              ),
+            );
           return part;
         });
         if (again.length === s.parts.length) {
@@ -1940,19 +1953,21 @@ export class UndoHistory {
       // Without one, that of a batch the sequencer accepted already: it waits for it still
       const operations = to && made.get(to.batchNumber)?.operations;
       const steps = [a.step, ...(a.cut ?? [])];
-      const keyOf = (k: TargetKey) => {
+      const keysNow = (k: TargetKey): readonly TargetKey[] => {
         for (const step of steps) {
           const now = keysOf.get(step)?.get(k);
           if (now !== undefined) return now;
         }
-        return k;
+        return [k];
       };
       const cutNow = steps.flatMap((step) => cutSteps.get(step) ?? []);
       this.#actions.set(to ? batchKey(to.writer, to.batchNumber) : key, {
         ...a,
-        written: a.written.map((of) => of.map(keyOf)),
+        written: a.written.map((of) => of.flatMap(keysNow)),
         ...(operations && { characters: operations.map(charactersOf) }),
-        before: new Map([...a.before].map(([k, m]) => [keyOf(k), remapMarks(m)])),
+        before: new Map(
+          [...a.before].flatMap(([k, m]) => keysNow(k).map((now) => [now, remapMarks(m)] as const)),
+        ),
         // One of a step cut in two took back both: it is not dropped to bring one of them back
         ...(cutNow.length > 0 && { cut: [...(a.cut ?? []), ...cutNow] }),
         alone: a.alone && cutNow.length === 0,

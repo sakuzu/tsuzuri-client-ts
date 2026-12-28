@@ -132,7 +132,7 @@ function extension() {
         const o = op as unknown as { id: string };
         return { ...op, id: map.records.get(o.id) ?? o.id } as Operation;
       },
-      remapKey: (k, recordIds) => recordIds.get(k) ?? k,
+      remapKey: (k, recordIds) => [recordIds.get(k) ?? k],
       kindOf: () => 'other',
       wholeKey: (id, field) => `${id}\u0000${field}`,
       wholeOf: () => null,
