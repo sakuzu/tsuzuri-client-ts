@@ -939,7 +939,73 @@ describe('a step one of whose batches is refused', () => {
   }
 });
 
+describe('an undo that was applied in part, or refused', () => {
+  it('leaves what it did not take back to the next undo, the redo after it refused', () => {
+    const { hub, clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    a.edit([figure(X, L1, 'V')]);
+    syncClients(a, b);
+    a.edit([
+      { type: 'delete', id: X },
+      { type: 'set', id: L1, field: 'opacity', value: 0.5 },
+    ]);
+    for (const back of ['undo', 'redo', 'undo', 'redo'] as const) {
+      a.replica.takeOutgoing();
+      a.history[back]();
+    }
+    a.replica.takeOutgoing();
+    const [edit, undo, redo, again, last] = [...a.replica.waiting] as Batch[];
+    const refuse = (batch: Batch | undefined) => {
+      a.replica.refuse((batch as Batch).batchNumber, false, 'limit');
+      a.history.forgetBatch((batch as Batch).batchNumber);
+    };
+    hub.submit(edit as Batch);
+    a.receive();
+    refuse(undo);
+    // The redo finds the figure deleted, and the undo after it names the redo: it does not bring it back
+    hub.submit(redo as Batch);
+    a.receive();
+    hub.submit(again as Batch);
+    a.receive();
+    refuse(last);
+    syncClients(a, b);
+    expect([live(b, X), b.getShownValue(L1, 'opacity')]).toEqual([false, undefined]);
+    expect(a.history.undo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect([live(a, X), live(b, X)]).toEqual([true, true]);
+  });
+});
+
 describe('a new writer id', () => {
+  it('makes again in their order the two steps of a step taken back, cut by the change', () => {
+    const { hub, clients } = setup(A);
+    const a = clients[0] as MemoryClient;
+    a.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.1 }]);
+    syncClients(a);
+    a.history.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.3 }]);
+    a.history.edit([{ type: 'set', id: L1, field: 'opacity', value: 0.6 }], 'edit', { join: true });
+    const [first] = a.replica.takeOutgoing();
+    a.history.undo();
+    a.replica.takeOutgoing();
+    // The first batch is accepted under the writer id before, the others are made again
+    hub.submit(first as Batch);
+    a.receive();
+    a.history.changeWriter(a.replica.changeWriter('1DDDDDDDDDDDD', { reason: 'writerInUse' }));
+    syncClients(a);
+    const opacity = () => a.getShownValue(L1, 'opacity');
+    expect([opacity(), a.history.redoStepCount]).toEqual([0.1, 2]);
+    for (let i = 0; i < 2; i++) {
+      a.history.redo();
+      syncClients(a);
+    }
+    expect(opacity()).toBe(0.6);
+    for (let i = 0; i < 2; i++) {
+      a.history.undo();
+      syncClients(a);
+    }
+    expect(opacity()).toBe(0.1);
+  });
+
   it('after writer-in-use, every later batch names the writer id before, and the steps follow', () => {
     const { clients } = setup(A);
     const a = clients[0] as MemoryClient;

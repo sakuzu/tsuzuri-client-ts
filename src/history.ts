@@ -1493,6 +1493,7 @@ export class UndoHistory {
         ? steps.flatMap((s) => s.parts.flatMap((p) => (p.redone ? [p.redone] : [])))
         : [];
     const unchanged: TargetKey[] = [];
+    const later = this.#laterOf(action);
     action.written.forEach((keys, i) => {
       const status = applied.operations[i]?.status;
       const kept = status === 'applied' || status === 'unchanged' || status === 'tombstoned';
@@ -1522,8 +1523,10 @@ export class UndoHistory {
             continue;
           }
         }
-        if (!kept || lostKeys?.has(key)) putBackAll(action, key, null, m, batch);
-        else if (status === 'unchanged') unchanged.push(key);
+        if (!kept || lostKeys?.has(key)) {
+          putBackAll(action, key, null, m, batch);
+          for (const a of later) if (a.before.get(key)?.markedBy === batch) a.before.set(key, m);
+        } else if (status === 'unchanged') unchanged.push(key);
         else for (const of of redone) if (of.has(key)) of.set(key, true);
       }
     });
@@ -1559,16 +1562,21 @@ export class UndoHistory {
     }
   }
 
+  /** The undos and the redos of the steps of an action that wait after it */
+  #laterOf(action: Action): Action[] {
+    const steps = new Set([action.step, ...(action.cut ?? [])]);
+    return [...this.#actions.values()].filter(
+      (a) => a !== action && [a.step, ...(a.cut ?? [])].some((s) => steps.has(s)),
+    );
+  }
+
   /**
    * Puts back the marks of before an undo or a redo that was not applied at all: on its step, and
    * among the marks the undos and the redos of the step that wait after it hold as those before
    * them
    */
   #notWritten(action: Action, batch: number): void {
-    const steps = new Set([action.step, ...(action.cut ?? [])]);
-    const later = [...this.#actions.values()].filter(
-      (a) => a !== action && [a.step, ...(a.cut ?? [])].some((s) => steps.has(s)),
-    );
+    const later = this.#laterOf(action);
     for (const [key, m] of action.before) {
       putBackAll(action, key, null, m, batch);
       for (const a of later) if (a.before.get(key)?.markedBy === batch) a.before.set(key, m);
@@ -1859,7 +1867,8 @@ export class UndoHistory {
         tail.stale = false;
         tail.moved = s.moved;
         tail.lost = s.lost;
-        list.splice(i + 1, 0, tail);
+        // Taken back before the others, and made again after them: a redo takes the last of its side
+        list.splice(list === this.#redo ? i : i + 1, 0, tail);
         cut.push([s.tag, tail.tag]);
         cutSteps.set(s, tail);
       }

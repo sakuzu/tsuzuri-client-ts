@@ -70,6 +70,9 @@ It changes:
   and `changeWriter` forgot the whole step, and what the others had changed could not be undone. The
   step leaves the history when nothing is left of it. What a redo made before the refusal writes of
   a batch refused is taken back by the next undo
+- An undo that did not take back a part of its step leaves that part to the next undo, also when a redo
+  after it was refused
+- The two steps a new writer id cuts a step taken back into are made again in their order
 - An undo works after a redo that found nothing to delete, as the undo before it had not been applied
 - `MessageSequencer` of `@sakuzu/tsuzuri-client/testing` passes on the presences that follow a batch
   it refused and then took
