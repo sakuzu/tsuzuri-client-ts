@@ -137,6 +137,7 @@ function extension() {
       wholeKey: (id, field) => `${id}\u0000${field}`,
       wholeOf: () => null,
       recordOf: (k) => k,
+      disjoint: (keys) => keys,
       pieces: () => undefined,
     });
   return { rules, naming };

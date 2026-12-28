@@ -225,6 +225,11 @@ export interface StepNaming {
   /** The record of a key (a record of its run, for a target of many records) */
   recordOf(key: string): string;
   /**
+   * The keys of the targets of a step with none that shares records with another: the batches of a
+   * step may write the same target by different records, and a record has its marks once
+   */
+  disjoint(keys: readonly string[]): readonly string[];
+  /**
    * A key cut where the targets of the step had their marks by other records of it: the pieces,
    * each with the target whose marks it takes (none for a piece no target had). Undefined when the
    * key is taken whole
@@ -2626,8 +2631,8 @@ function putBackMarks(step: Step, back: readonly MarksBack[], mark: number): voi
 
 /**
  * Puts back marks on the targets that still have those of the undo or the redo `mark`: the targets,
- * the same array when none was cut. A target is found by its key, and all are looked at only for a
- * key none has, that of a target cut since
+ * the same array when none was cut. No two targets share records, so a target is found by its key,
+ * and all are looked at only for a key none has, that of a target cut since
  */
 function putBackOn<T extends { readonly key: TargetKey; readonly markedBy: number | null }>(
   targets: T[],
@@ -3309,7 +3314,9 @@ function joinTargets(parts: readonly Part[], marks: readonly Target[], keys: Tar
   };
   intents.forEach((it, i) => {
     if (it.type === 'step') {
-      for (const key of it.keys) if (!stepOfWhole(key)) addStep(key);
+      for (const key of (naming as StepNaming).disjoint(it.keys)) {
+        if (!stepOfWhole(key)) addStep(key);
+      }
       return;
     }
     const key = intentKey(it, keys) ?? `#${i}`;
