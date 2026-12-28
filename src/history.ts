@@ -636,6 +636,12 @@ interface Part {
   intents: IntentColumns;
   /** Its serial, once it came back with it */
   serial?: number;
+  /**
+   * Of a batch refused (its number is then 0, that of no batch): the targets of it alone that a redo
+   * written before the refusal writes again, by whether the redo was applied. What puts them back is
+   * kept while the redo waits, and then while what it wrote is in effect
+   */
+  redone?: Map<TargetKey, boolean>;
 }
 
 /** A step of the history: the batches of one edit, and the targets they wrote */
@@ -1176,6 +1182,7 @@ export class UndoHistory {
       if (!this.replica.dropUnsent(last.batchNumber)) return false;
       this.#actions.delete(key);
       for (const [key, m] of action.before) putBackMarks(step, key, null, m, last.batchNumber);
+      this.#pruneRedone([step]);
       return true;
     }
     // A step of one batch not sent: dropped as if it had never been made
@@ -1235,7 +1242,7 @@ export class UndoHistory {
           ops.push(
             naming.undoOf(
               step.writer,
-              step.parts.map((p) => p.batch),
+              step.parts.flatMap((p) => (p.redone ? [] : [p.batch])),
             ),
           );
           written.push(live.map((x) => x.key));
@@ -1418,6 +1425,7 @@ export class UndoHistory {
     if (action) {
       this.#actions.delete(key);
       this.#takeMarks(action, n, r.applied);
+      this.#settled(action);
       return;
     }
     if (r.applied.skipped) {
@@ -1478,6 +1486,12 @@ export class UndoHistory {
       this.#notWritten(action, batch);
       return;
     }
+    const steps = [action.step, ...(action.cut ?? [])];
+    const redone =
+      action.direction === 'redo'
+        ? steps.flatMap((s) => s.parts.flatMap((p) => (p.redone ? [p.redone] : [])))
+        : [];
+    const unchanged: TargetKey[] = [];
     action.written.forEach((keys, i) => {
       const status = applied.operations[i]?.status;
       const kept = status === 'applied' || status === 'unchanged' || status === 'tombstoned';
@@ -1508,28 +1522,39 @@ export class UndoHistory {
           }
         }
         if (!kept || lostKeys?.has(key)) putBackAll(action, key, null, m, batch);
-        else if (status === 'unchanged') this.#keepLastRedo(action, key, m, batch);
+        else if (status === 'unchanged') unchanged.push(key);
+        else for (const of of redone) if (of.has(key)) of.set(key, true);
       }
     });
+    if (action.direction === 'redo') this.#keepLastRedo(action, steps, unchanged, batch);
   }
 
   /**
-   * A redo that found its target as it makes it (its undo was not applied, say) wrote nothing: what
-   * deleted the target last is what it was before the redo, and the next undo names that
+   * A redo that found targets as it makes them (its undo was not applied, say) wrote nothing on them:
+   * what deleted them last is what it was before the redo, and the next undo names that
    */
-  #keepLastRedo(action: Action, key: TargetKey, m: Marks, batch: number): void {
-    if (action.direction !== 'redo') return;
-    const steps = [action.step, ...(action.cut ?? [])];
+  #keepLastRedo(
+    action: Action,
+    steps: readonly Step[],
+    unchanged: readonly TargetKey[],
+    batch: number,
+  ): void {
     const wrote = (r: BatchRef | null) => r !== null && r.batchNumber === batch;
+    const keys = new Set(unchanged);
+    if (keys.size === 0) return;
     for (const step of steps) {
-      const t = targetsOf(step).find((x) => x.key === key);
-      if (t && wrote(t.lastRedo)) t.lastRedo = m.lastRedo;
+      for (const t of targetsOf(step)) {
+        if (!keys.has(t.key) || !wrote(t.lastRedo)) continue;
+        t.lastRedo = (action.before.get(t.key) as Marks).lastRedo;
+      }
     }
     for (const a of this.#actions.values()) {
-      const before = a.before.get(key);
-      if (!before || !wrote(before.lastRedo)) continue;
       if (![a.step, ...(a.cut ?? [])].some((s) => steps.includes(s))) continue;
-      a.before.set(key, { ...before, lastRedo: m.lastRedo });
+      for (const key of keys) {
+        const before = a.before.get(key);
+        if (!before || !wrote(before.lastRedo)) continue;
+        a.before.set(key, { ...before, lastRedo: (action.before.get(key) as Marks).lastRedo });
+      }
     }
   }
 
@@ -1569,8 +1594,9 @@ export class UndoHistory {
       const key = intentKey(it, step.keys);
       if (key !== null && !(id !== null && made.has(id))) held.set(key, it);
     }
-    step.parts = step.parts.filter((p) => p !== part);
-    for (const p of step.parts.slice(at)) {
+    const redone = this.#redonePart(step, part, held);
+    step.parts = step.parts.flatMap((p) => (p !== part ? [p] : redone ? [redone] : []));
+    for (const p of step.parts.slice(redone ? at + 1 : at)) {
       if (held.size === 0) break;
       if (p.serial !== undefined) continue;
       let changed = false;
@@ -1589,6 +1615,89 @@ export class UndoHistory {
     step.stale = true;
     // The marks of a step taken back or made again are joined now, from the marks they have now
     if (step.moved) targetsOf(step);
+  }
+
+  /**
+   * What is kept of a batch taken out of its step: its targets no other batch of the step wrote,
+   * and that a waiting redo writes again, with what puts them back. The redo writes values, not the
+   * batch: it is applied without it
+   */
+  #redonePart(step: Step, part: Part, held: ReadonlyMap<TargetKey, Intent>): Part | null {
+    if (!step.moved || held.size === 0) return null;
+    const redone = new Map<TargetKey, boolean>();
+    for (const a of this.#actions.values()) {
+      if (a.direction !== 'redo' || (a.step !== step && !a.cut?.includes(step))) continue;
+      for (const key of a.before.keys()) if (held.has(key)) redone.set(key, false);
+    }
+    if (redone.size === 0) return null;
+    for (const p of step.parts) {
+      if (p === part) continue;
+      for (const it of p.intents) {
+        const key = it.type === 'step' ? null : intentKey(it, step.keys);
+        if (key !== null) redone.delete(key);
+      }
+    }
+    if (redone.size === 0) return null;
+    const intents = [...held].flatMap(([key, it]) => (redone.has(key) ? [it] : []));
+    return {
+      batch: 0,
+      operations: [],
+      made: [],
+      intents: new IntentColumns(intents, step.keys.names),
+      redone,
+    };
+  }
+
+  /**
+   * Lets go of the targets of the batches refused that no redo writes any more ({@link Part.redone}):
+   * no redo of them was applied, or an undo took back the last one
+   */
+  #pruneRedone(steps: readonly Step[]): void {
+    for (const step of steps) {
+      if (!step.parts.some((p) => p.redone)) continue;
+      const waits = new Set<TargetKey>();
+      const waitsRedo = new Set<TargetKey>();
+      for (const a of this.#actions.values()) {
+        if (a.step !== step && !a.cut?.includes(step)) continue;
+        for (const key of a.before.keys()) {
+          waits.add(key);
+          if (a.direction === 'redo') waitsRedo.add(key);
+        }
+      }
+      const inEffect = new Set(targetsOf(step).flatMap((t) => (t.inEffect ? [t.key] : [])));
+      const parts: Part[] = [];
+      for (const p of step.parts) {
+        const { redone } = p;
+        if (!redone) {
+          parts.push(p);
+          continue;
+        }
+        const before = redone.size;
+        for (const [key, applied] of redone) {
+          const kept = applied ? waits.has(key) || inEffect.has(key) : waitsRedo.has(key);
+          if (!kept) redone.delete(key);
+        }
+        if (redone.size === before) parts.push(p);
+        else if (redone.size > 0) {
+          const left = [...p.intents].filter((it) =>
+            redone.has(intentKey(it, step.keys) as TargetKey),
+          );
+          parts.push({ ...p, intents: new IntentColumns(left, step.keys.names) });
+        }
+      }
+      step.parts = parts;
+      step.stale = true;
+      // The marks are joined now, from the marks they have now
+      targetsOf(step);
+    }
+  }
+
+  /** After an undo or a redo no longer waits: what of its steps was kept for it goes */
+  #settled(action: Action): void {
+    const steps = [action.step, ...(action.cut ?? [])];
+    if (!steps.some((s) => s.lost)) return;
+    this.#pruneRedone(steps);
+    this.#dropEmptied();
   }
 
   /**
@@ -1622,6 +1731,7 @@ export class UndoHistory {
     if (action) {
       this.#actions.delete(batch);
       this.#notWritten(action, batchNumber);
+      this.#settled(action);
       return;
     }
     const step = this.#stepOf(writer, batchNumber);
@@ -1668,6 +1778,7 @@ export class UndoHistory {
       const step = this.#stepOf(change.previous, n);
       if (step && !step.dropped) this.#takeOut(step, n);
     }
+    this.#pruneRedone([...this.#undo, ...this.#redo]);
     const naming = this.#naming;
     const remapOp = (op: Operation) => this.#remap(op, map);
     // A key of a target taken back by naming the step: its records and elements made again
@@ -1714,16 +1825,20 @@ export class UndoHistory {
         });
         if (keys.size > 0) keysOf.set(s, keys);
         if (s.writer !== change.previous) continue;
-        const again = s.parts.filter((p) => change.renumbered.has(p.batch));
-        if (again.length === 0) continue;
-        const remapped = again.map((p) =>
-          this.#part(
-            change.renumbered.get(p.batch) as number,
+        if (!s.parts.some((p) => change.renumbered.has(p.batch))) continue;
+        // What is kept of a batch refused goes with those made again: the redo that writes it is one
+        const isAgain = (p: Part) => !!p.redone || change.renumbered.has(p.batch);
+        const again = s.parts.filter(isAgain);
+        const remapped = again.map((p) => {
+          const part = this.#part(
+            change.renumbered.get(p.batch) ?? 0,
             p.operations.map(remapOp),
             p.spread,
             [...p.intents].map(remapIntent),
-          ),
-        );
+          );
+          if (p.redone) part.redone = new Map([...p.redone].map(([k, v]) => [keys.get(k) ?? k, v]));
+          return part;
+        });
         if (again.length === s.parts.length) {
           s.writer = change.writer;
           s.parts = remapped;
@@ -1731,7 +1846,7 @@ export class UndoHistory {
           continue;
         }
         // Made again in part: the batches made again are a step of their own, after the others
-        const kept = s.parts.filter((p) => !change.renumbered.has(p.batch));
+        const kept = s.parts.filter((p) => !isAgain(p));
         s.parts = kept;
         const marks = s.targets;
         s.targets = joinTargets(kept, marks, s.keys);

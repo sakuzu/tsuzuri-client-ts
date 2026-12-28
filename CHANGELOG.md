@@ -68,7 +68,8 @@ It changes:
 - An edit made as several batches, some of which were refused or skipped whole, can still be taken
   back and made again: the batches the sequencer took. Before, `UndoHistory.forgetBatch`, `receive`
   and `changeWriter` forgot the whole step, and what the others had changed could not be undone. The
-  step leaves the history when nothing is left of it
+  step leaves the history when nothing is left of it. What a redo made before the refusal writes of
+  a batch refused is taken back by the next undo
 - An undo works after a redo that found nothing to delete, as the undo before it had not been applied
 - `MessageSequencer` of `@sakuzu/tsuzuri-client/testing` passes on the presences that follow a batch
   it refused and then took
