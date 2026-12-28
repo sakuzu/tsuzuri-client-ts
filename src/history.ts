@@ -1064,6 +1064,7 @@ export class UndoHistory {
       const dropped = this.#dropLast(step, direction);
       if (dropped) {
         to.push(step);
+        if (step.lost) this.#dropEmptied();
         return 'dropped';
       }
       const made = this.#write(step, direction);
@@ -2043,6 +2044,7 @@ export class UndoHistory {
         out = { result: batch, batches: [batch], complete: true };
       } else if (this.#dropLast(step, direction)) {
         to.push(step);
+        if (step.lost) this.#dropEmptied();
         out = { result: 'dropped', batches: [], complete: true };
       } else {
         const report = { batches: [] as number[], complete: true };
@@ -2606,13 +2608,19 @@ function newStep(
   };
 }
 
-/** The targets an undo (those in effect) or a redo (those taken back) of a step would write */
+/**
+ * The targets an undo (those in effect) or a redo (those taken back) of a step would write. A redo
+ * does not write again those kept of a batch refused ({@link Part.redone})
+ */
 function candidatesOf(step: Step, direction: 'undo' | 'redo'): Target[] {
   const named = (t: Target) => t.undo.type === 'step';
+  const refused = (t: Target) => step.parts.some((p) => p.redone?.has(t.key));
   return direction === 'undo'
     ? targetsOf(step).filter((t) => t.inEffect)
     : targetsOf(step)
-        .filter((t) => !t.inEffect && (t.redo !== null || (named(t) && t.by !== null)))
+        .filter(
+          (t) => !t.inEffect && !refused(t) && (t.redo !== null || (named(t) && t.by !== null)),
+        )
         .reverse();
 }
 

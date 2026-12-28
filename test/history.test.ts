@@ -810,6 +810,41 @@ describe('a step one of whose batches is refused', () => {
       expect(both(b)).toEqual([true, false]);
     });
 
+    it('is not made again by a redo written before the undo that takes it back is answered', () => {
+      const { hub, a, b, first } = twoDeletes();
+      a.replica.takeOutgoing();
+      a.history.undo();
+      a.replica.takeOutgoing();
+      a.history.redo();
+      deliver(hub, a, b, [first]);
+      a.history.undo();
+      a.replica.takeOutgoing();
+      const back = a.replica.waiting.at(-1) as Batch;
+      a.history.redo();
+      hub.submit(back);
+      syncClients(a, b);
+      expect([both(a), both(b)]).toEqual([
+        [true, false],
+        [true, false],
+      ]);
+    });
+
+    it('leaves the history with its step when the redo is dropped before it is sent', () => {
+      const { hub, a, first, second } = twoDeletes();
+      a.replica.takeOutgoing();
+      a.history.undo();
+      a.replica.takeOutgoing();
+      const back = a.replica.waiting.at(-1) as Batch;
+      a.history.redo();
+      refuse(a, first);
+      refuse(a, second);
+      hub.submit(back);
+      a.receive();
+      expect(a.history.undo()).toBe('dropped');
+      expect(both(a)).toEqual([true, true]);
+      expect(counts(a)).toEqual([1, 0]);
+    });
+
     it('puts a value back', () => {
       const { hub, clients } = setup(A, B);
       const [a, b] = clients as [MemoryClient, MemoryClient];
