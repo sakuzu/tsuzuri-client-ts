@@ -377,8 +377,8 @@ export interface StepTagEvents {
    */
   split?(from: StepTag, tag: StepTag): void;
   /**
-   * The history let go of steps by itself: a batch of them was forgotten
-   * ({@link UndoHistory.forgetBatch}), or not made again under a new writer id, the history was
+   * The history let go of steps by itself: nothing was left of them once a batch was forgotten
+   * ({@link UndoHistory.forgetBatch}) or not made again under a new writer id, the history was
    * emptied ({@link UndoHistory.clear}), or, but with {@link StepTags.keepSteps}, the steps went
    * past its limits or were to redo when a new edit came, or a step dropped before it was sent would
    * be skipped whole at its redo ({@link UndoHistory.redo})
@@ -659,6 +659,11 @@ interface Step {
   moved: boolean;
   /** Its batch was dropped before it was sent: a redo makes it again */
   dropped: boolean;
+  /**
+   * A batch of it was refused for good, or skipped whole, and left it: it leaves the history when
+   * the batches left turn out to have changed nothing
+   */
+  lost: boolean;
   /** What names it ({@link StepTags}) */
   readonly tag: StepTag;
   /**
@@ -690,8 +695,11 @@ interface Action {
    * targets it wrote (undefined for another operation)
    */
   readonly characters?: readonly (readonly string[] | undefined)[];
-  /** The marks of the targets it wrote before it */
-  readonly before: ReadonlyMap<TargetKey, Marks>;
+  /**
+   * The marks of the targets it wrote before it (put right when the undo or the redo that set them
+   * was not applied)
+   */
+  readonly before: Map<TargetKey, Marks>;
   /** Whether the undo or the redo is this batch alone (not split into batches over the limit) */
   readonly alone: boolean;
 }
@@ -1427,6 +1435,7 @@ export class UndoHistory {
     if (r.previous && (named || !asShown || !madeOver)) this.#readAgain(r, step, part);
     // What puts them back is read: it is not made again, and they no longer wait
     part.operations = [];
+    if (step.lost) this.#dropEmptied();
   }
 
   /** What puts back a batch of a step, read from the confirmed state before it */
@@ -1465,11 +1474,13 @@ export class UndoHistory {
 
   /** The marks of the targets an undo or a redo wrote, as the rules applied it */
   #takeMarks(action: Action, batch: number, applied: Applied): void {
-    const skippedAll = applied.skipped !== undefined;
+    if (applied.skipped !== undefined) {
+      this.#notWritten(action, batch);
+      return;
+    }
     action.written.forEach((keys, i) => {
       const status = applied.operations[i]?.status;
-      const kept =
-        !skippedAll && (status === 'applied' || status === 'unchanged' || status === 'tombstoned');
+      const kept = status === 'applied' || status === 'unchanged' || status === 'tombstoned';
       // The records of a restoreMany, and the characters of a textRestore, whose condition did
       // not hold keep their marks of before
       const lost = applied.operations[i]?.lost;
@@ -1497,14 +1508,108 @@ export class UndoHistory {
           }
         }
         if (!kept || lostKeys?.has(key)) putBackAll(action, key, null, m, batch);
+        else if (status === 'unchanged') this.#keepLastRedo(action, key, m, batch);
       }
     });
   }
 
   /**
+   * A redo that found its target as it makes it (its undo was not applied, say) wrote nothing: what
+   * deleted the target last is what it was before the redo, and the next undo names that
+   */
+  #keepLastRedo(action: Action, key: TargetKey, m: Marks, batch: number): void {
+    if (action.direction !== 'redo') return;
+    const steps = [action.step, ...(action.cut ?? [])];
+    const wrote = (r: BatchRef | null) => r !== null && r.batchNumber === batch;
+    for (const step of steps) {
+      const t = targetsOf(step).find((x) => x.key === key);
+      if (t && wrote(t.lastRedo)) t.lastRedo = m.lastRedo;
+    }
+    for (const a of this.#actions.values()) {
+      const before = a.before.get(key);
+      if (!before || !wrote(before.lastRedo)) continue;
+      if (![a.step, ...(a.cut ?? [])].some((s) => steps.includes(s))) continue;
+      a.before.set(key, { ...before, lastRedo: m.lastRedo });
+    }
+  }
+
+  /**
+   * Puts back the marks of before an undo or a redo that was not applied at all: on its step, and
+   * among the marks the undos and the redos of the step that wait after it hold as those before
+   * them
+   */
+  #notWritten(action: Action, batch: number): void {
+    const steps = new Set([action.step, ...(action.cut ?? [])]);
+    const later = [...this.#actions.values()].filter(
+      (a) => a !== action && [a.step, ...(a.cut ?? [])].some((s) => steps.has(s)),
+    );
+    for (const [key, m] of action.before) {
+      putBackAll(action, key, null, m, batch);
+      for (const a of later) if (a.before.get(key)?.markedBy === batch) a.before.set(key, m);
+    }
+  }
+
+  /**
+   * Takes a batch that was not applied out of its step. A target a later batch of the step wrote
+   * too, and that did not come back with its serial, goes back to the value before the step, which
+   * the batch taken out held: the shown state holds the later batch already
+   */
+  #takeOut(step: Step, batchNumber: number): void {
+    const at = step.parts.findIndex((p) => p.batch === batchNumber);
+    if (at < 0) return;
+    // The marks are those of the targets of every batch
+    if (step.moved) targetsOf(step);
+    const part = step.parts[at] as Part;
+    const made = new Set(part.made);
+    const held = new Map<TargetKey, Intent>();
+    for (const it of part.intents) {
+      // The targets taken back by naming the step hold no value
+      if (it.type === 'step') continue;
+      const id = it.type === 'operation' ? targetOf(it.operation) : it.id;
+      const key = intentKey(it, step.keys);
+      if (key !== null && !(id !== null && made.has(id))) held.set(key, it);
+    }
+    step.parts = step.parts.filter((p) => p !== part);
+    for (const p of step.parts.slice(at)) {
+      if (held.size === 0) break;
+      if (p.serial !== undefined) continue;
+      let changed = false;
+      const intents = [...p.intents].map((it) => {
+        const key = it.type === 'step' ? null : intentKey(it, step.keys);
+        const before = key === null ? undefined : held.get(key);
+        if (key === null || before === undefined) return it;
+        held.delete(key);
+        changed = true;
+        const cond = conditionOf(it);
+        return cond ? withCondition(before, cond) : before;
+      });
+      if (changed) p.intents = new IntentColumns(intents, step.keys.names);
+    }
+    step.lost = true;
+    step.stale = true;
+    // The marks of a step taken back or made again are joined now, from the marks they have now
+    if (step.moved) targetsOf(step);
+  }
+
+  /**
+   * Lets go of the steps a batch was taken out of that have nothing to put back. While one of their
+   * batches waits, what it changed is not known: it is read when it comes back with its serial
+   */
+  #dropEmptied(): void {
+    const waits = (s: Step) =>
+      s.parts.some((p) =>
+        this.replica.waiting.some((b) => b.writer === s.writer && b.batchNumber === p.batch),
+      );
+    const emptied = (s: Step) =>
+      s.lost && !s.dropped && (s.parts.length === 0 || (!waits(s) && targetsOf(s).length === 0));
+    this.#removed([...remove(this.#undo, emptied), ...remove(this.#redo, emptied)]);
+  }
+
+  /**
    * Forgets a batch of this writer that left the waiting batches without being applied (refused
-   * for good, or skipped whole): the steps it is a batch of can no longer be taken back nor made
-   * again; an undo or a redo of it leaves the marks of its step as they were before it
+   * for good, or skipped whole): it leaves the step it is a batch of, whose other batches can still
+   * be taken back and made again, and a step with nothing left leaves the history; an undo or a redo
+   * of a step leaves its marks as they were before it
    */
   forgetBatch(batchNumber: number): void {
     this.#forgetBatch(this.replica.writer, batchNumber);
@@ -1516,19 +1621,21 @@ export class UndoHistory {
     const action = this.#actions.get(batch);
     if (action) {
       this.#actions.delete(batch);
-      for (const [key, m] of action.before) putBackAll(action, key, null, m, batchNumber);
+      this.#notWritten(action, batchNumber);
       return;
     }
-    const drop = (s: Step) => s.writer === writer && s.parts.some((p) => p.batch === batchNumber);
-    this.#removed([...remove(this.#undo, drop), ...remove(this.#redo, drop)]);
+    const step = this.#stepOf(writer, batchNumber);
+    if (!step) return;
+    this.#takeOut(step, batchNumber);
+    this.#dropEmptied();
   }
 
   /**
    * Follows the waiting batches made again under a new writer id ({@link Replica.changeWriter}):
    * the steps of those batches take their new numbers, and what puts them back names the new ids.
-   * The steps of the batches not made again are forgotten, and so are those a redo could not make
-   * again: of a batch dropped before it was sent that made a record or an element. A step whose batches were made again
-   * in part ends where the writer id changed: its batches made again are a step of their own.
+   * The batches not made again leave their steps, as {@link forgetBatch} takes them out, and the
+   * steps a redo could not make again are forgotten: of a batch dropped before it was sent that
+   * made a record or an element. A step whose batches were made again in part ends where the writer id changed: its batches made again are a step of their own.
    * After `collision`, the history is emptied: the writer id before is the writer of another
    * instance
    */
@@ -1549,6 +1656,18 @@ export class UndoHistory {
       rows: rowsOf(change.previous, change.writer, change.rowRuns),
     };
     const gone = new Set(change.failed.map((f) => f.batch.batchNumber));
+    // Before the batches take their new numbers: a mark names the batch that set it by its number
+    for (const f of change.failed) {
+      const key = batchKey(change.previous, f.batch.batchNumber);
+      const action = this.#actions.get(key);
+      if (!action) continue;
+      this.#actions.delete(key);
+      this.#notWritten(action, f.batch.batchNumber);
+    }
+    for (const n of gone) {
+      const step = this.#stepOf(change.previous, n);
+      if (step && !step.dropped) this.#takeOut(step, n);
+    }
     const naming = this.#naming;
     const remapOp = (op: Operation) => this.#remap(op, map);
     // A key of a target taken back by naming the step: its records and elements made again
@@ -1583,12 +1702,6 @@ export class UndoHistory {
     const cut: [StepTag, StepTag][] = [];
     const cutSteps = new Map<Step, Step>();
     const follow = (list: Step[]) => {
-      removed.push(
-        ...remove(
-          list,
-          (s) => s.writer === change.previous && s.parts.some((p) => gone.has(p.batch)),
-        ),
-      );
       for (let i = list.length - 1; i >= 0; i--) {
         const s = list[i] as Step;
         const keys = new Map<TargetKey, TargetKey>();
@@ -1629,6 +1742,7 @@ export class UndoHistory {
         tail.targets = joinTargets(remapped, marks, this.#keys);
         tail.stale = false;
         tail.moved = s.moved;
+        tail.lost = s.lost;
         list.splice(i + 1, 0, tail);
         cut.push([s.tag, tail.tag]);
         cutSteps.set(s, tail);
@@ -1660,14 +1774,10 @@ export class UndoHistory {
     follow(this.#redo);
     const actions = [...this.#actions];
     this.#actions.clear();
-    const failed = new Set(
-      change.failed.map((f) => batchKey(change.previous, f.batch.batchNumber)),
-    );
     const made = new Map(change.batches.map((b) => [b.batchNumber, b]));
     for (const [key, a] of actions) {
       const to = batches.get(key);
-      // That of a batch the sequencer accepted already waits for it still
-      if (!to && failed.has(key)) continue;
+      // Without one, that of a batch the sequencer accepted already: it waits for it still
       const operations = to && made.get(to.batchNumber)?.operations;
       const steps = [a.step, ...(a.cut ?? [])];
       const keyOf = (k: TargetKey) => {
@@ -1690,6 +1800,7 @@ export class UndoHistory {
     }
     this.#removed(removed);
     for (const [from, tag] of cut) this.#events?.split?.(from, tag);
+    this.#dropEmptied();
   }
 
   /** Forgets every step */
@@ -2374,6 +2485,7 @@ function newStep(
     stale: true,
     moved: false,
     dropped: false,
+    lost: false,
     tag,
     order,
   };

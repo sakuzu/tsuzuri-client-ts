@@ -553,6 +553,236 @@ describe('the value a step puts back, an earlier batch of its writer waiting sti
   });
 });
 
+describe('a step one of whose batches is refused', () => {
+  const D = '1DDDDDDDDDDDD';
+  const Y = recordId(A, 2);
+  const R = recordId(A, 3);
+  /** Two figures of another step, then a step of two batches: one makes R, one deletes the two */
+  const merged = () => {
+    const { hub, clients } = setup(A, B);
+    const [a, b] = clients as [MemoryClient, MemoryClient];
+    a.edit([figure(X, L1, 'V'), figure(Y, L1, 'W')]);
+    syncClients(a, b);
+    const make = a.history.edit([figure(R, L1, 'X')]);
+    const drop = a.history.edit(
+      [
+        { type: 'delete', id: X },
+        { type: 'delete', id: Y },
+      ],
+      'edit',
+      { join: true },
+    );
+    return { hub, a, b, make, drop };
+  };
+  const refuse = (c: MemoryClient, n: number) => {
+    c.replica.refuse(n, false, 'limit');
+    c.history.forgetBatch(n);
+  };
+  const shown = (c: MemoryClient) => [X, Y, R].map((id) => live(c, id));
+  const counts = (c: MemoryClient) => [c.history.undoStepCount, c.history.redoStepCount];
+
+  it('takes back and makes again the batch left, the first one refused', () => {
+    const { a, b, make } = merged();
+    refuse(a, make);
+    expect(shown(a)).toEqual([false, false, false]);
+    expect(counts(a)).toEqual([2, 0]);
+    syncClients(a, b);
+    expect(counts(a)).toEqual([2, 0]);
+    a.history.undo();
+    syncClients(a, b);
+    expect([shown(a), shown(b)]).toEqual([
+      [true, true, false],
+      [true, true, false],
+    ]);
+    a.history.redo();
+    syncClients(a, b);
+    expect([shown(a), shown(b)]).toEqual([
+      [false, false, false],
+      [false, false, false],
+    ]);
+    a.history.undo();
+    syncClients(a, b);
+    expect(shown(b)).toEqual([true, true, false]);
+  });
+
+  it('takes back the batch left while it waits, sent already', () => {
+    const { hub, a, b, make } = merged();
+    const sent = a.replica.takeOutgoing();
+    refuse(a, make);
+    a.history.undo();
+    expect(shown(a)).toEqual([true, true, false]);
+    hub.submit(sent[1] as Batch);
+    syncClients(a, b);
+    expect([shown(a), shown(b)]).toEqual([
+      [true, true, false],
+      [true, true, false],
+    ]);
+  });
+
+  it('takes back the batch left, the last one refused', () => {
+    const { a, b, drop } = merged();
+    refuse(a, drop);
+    expect(shown(a)).toEqual([true, true, true]);
+    a.history.undo();
+    syncClients(a, b);
+    expect(shown(b)).toEqual([true, true, false]);
+  });
+
+  it('leaves the history once both are refused', () => {
+    const { a, make, drop } = merged();
+    refuse(a, make);
+    refuse(a, drop);
+    expect(counts(a)).toEqual([1, 0]);
+    expect(shown(a)).toEqual([true, true, false]);
+  });
+
+  it('is taken back again when the undo written before the refusal was skipped whole', () => {
+    const { hub, a, b, make } = merged();
+    a.replica.takeOutgoing();
+    a.history.undo();
+    const sent = [...a.replica.waiting];
+    a.replica.takeOutgoing();
+    // The undo deletes what the batch refused made: it is skipped whole
+    refuse(a, make);
+    expect(counts(a)).toEqual([1, 1]);
+    for (const batch of sent.slice(1)) hub.submit(batch);
+    syncClients(a, b);
+    expect([shown(a), shown(b)]).toEqual([
+      [false, false, false],
+      [false, false, false],
+    ]);
+    // Its marks are those of before the undo: nothing to make again, then the batch left to undo
+    expect(a.history.redo()).toBe('unchanged');
+    a.history.undo();
+    syncClients(a, b);
+    expect(shown(b)).toEqual([true, true, false]);
+  });
+
+  it('is in effect after an undo and a redo that were both skipped whole', () => {
+    const { hub, a, b, make } = merged();
+    a.replica.takeOutgoing();
+    a.history.undo();
+    a.replica.takeOutgoing();
+    a.history.redo();
+    const sent = [...a.replica.waiting];
+    a.replica.takeOutgoing();
+    expect(sent).toHaveLength(4);
+    refuse(a, make);
+    for (const batch of sent.slice(1)) hub.submit(batch);
+    syncClients(a, b);
+    expect(shown(b)).toEqual([false, false, false]);
+    expect(counts(a)).toEqual([2, 0]);
+    expect(a.history.undo()).toBeTypeOf('number');
+    syncClients(a, b);
+    expect([shown(a), shown(b)]).toEqual([
+      [true, true, false],
+      [true, true, false],
+    ]);
+  });
+
+  for (const when of ['waiting', 'come back'] as const) {
+    it(`puts a field both wrote back to the value before the step, the later one ${when}`, () => {
+      const { hub, clients } = setup(A);
+      const a = clients[0] as MemoryClient;
+      const opacity = (value: number, join: boolean) =>
+        a.history.edit([{ type: 'set', id: L1, field: 'opacity', value }], 'edit', { join });
+      opacity(0.1, false);
+      syncClients(a);
+      const first = opacity(0.2, false);
+      opacity(0.3, true);
+      const sent = a.replica.takeOutgoing();
+      refuse(a, first);
+      if (when === 'come back') hub.submit(sent[1] as Batch);
+      a.receive();
+      a.history.undo();
+      expect(a.getShownValue(L1, 'opacity')).toBe(0.1);
+    });
+  }
+
+  it('leaves the history when what is left changed nothing, once it came back', () => {
+    const { hub, clients } = setup(A);
+    const a = clients[0] as MemoryClient;
+    a.edit([figure(X, L1, 'V')]);
+    syncClients(a);
+    const first = a.history.edit([{ type: 'delete', id: X }]);
+    // The delete of a tombstone changes nothing as it is made, and takes effect without the first
+    a.history.edit([{ type: 'delete', id: X }], 'edit', { join: true });
+    const sent = a.replica.takeOutgoing();
+    refuse(a, first);
+    expect(counts(a)).toEqual([2, 0]);
+    hub.submit(sent[1] as Batch);
+    a.receive();
+    expect(counts(a)).toEqual([2, 0]);
+    a.history.undo();
+    syncClients(a);
+    expect(live(a, X)).toBe(true);
+  });
+
+  it('leaves the history when what is left names what the batch refused made', () => {
+    const { hub, clients } = setup(A);
+    const a = clients[0] as MemoryClient;
+    a.edit([figure(X, L1, 'V', { geometry: line() })]);
+    syncClients(a);
+    const insertAfter = (batch: number, after: string, x: number): Operation => ({
+      type: 'vertexInsert',
+      id: X,
+      field: 'geometry',
+      element: elementId(A, batch, 0),
+      after,
+      at: [x, 0],
+    });
+    const n = a.replica.nextBatchNumber;
+    const first = a.history.edit([insertAfter(n, v(2), 30)]);
+    a.history.edit(
+      [{ type: 'vertexMove', id: X, field: 'geometry', element: elementId(A, n, 0), at: [31, 0] }],
+      'edit',
+      { join: true },
+    );
+    const sent = a.replica.takeOutgoing();
+    refuse(a, first);
+    hub.submit(sent[1] as Batch);
+    a.receive();
+    expect(counts(a)).toEqual([1, 0]);
+  });
+
+  for (const undone of [false, true]) {
+    it(`keeps the part a new writer id makes again${undone ? ', its undo not made again' : ''}`, () => {
+      const { clients } = setup(A, B);
+      const [a, b] = clients as [MemoryClient, MemoryClient];
+      a.edit([figure(X, L1, 'V'), figure(Y, L1, 'W')]);
+      syncClients(a, b);
+      const L2 = recordId(A, 4);
+      const layer = a.edit([
+        { type: 'create', id: L2, kind: 'layer', place: { parent: null, key: 'W' } },
+      ]);
+      a.history.edit([figure(R, L2, 'V')]);
+      const drops = [X, Y].map((id): Operation => ({ type: 'delete', id }));
+      a.history.edit(drops, 'edit', { join: true });
+      a.replica.takeOutgoing();
+      if (undone) a.history.undo();
+      a.replica.takeOutgoing();
+      // Without the layer, the batch that makes R is not made again, nor an undo that deletes R
+      refuse(a, layer);
+      const change = a.replica.changeWriter(D, { reason: 'writerInUse' });
+      expect(change.failed).toHaveLength(undone ? 2 : 1);
+      a.history.changeWriter(change);
+      syncClients(a, b);
+      expect([shown(a), shown(b)]).toEqual([
+        [false, false, false],
+        [false, false, false],
+      ]);
+      expect(counts(a)).toEqual(undone ? [1, 1] : [2, 0]);
+      if (undone) expect(a.history.redo()).toBe('unchanged');
+      expect(a.history.undo()).toBeTypeOf('number');
+      syncClients(a, b);
+      expect([shown(a), shown(b)]).toEqual([
+        [true, true, false],
+        [true, true, false],
+      ]);
+    });
+  }
+});
+
 describe('a new writer id', () => {
   it('after writer-in-use, every later batch names the writer id before, and the steps follow', () => {
     const { clients } = setup(A);

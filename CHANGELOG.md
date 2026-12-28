@@ -65,6 +65,11 @@ It changes:
   come back
 - An undo no longer puts back the value of an earlier batch the sequencer refused, when a later batch
   came before the client heard of the refusal
+- An edit made as several batches, some of which were refused or skipped whole, can still be taken
+  back and made again: the batches the sequencer took. Before, `UndoHistory.forgetBatch`, `receive`
+  and `changeWriter` forgot the whole step, and what the others had changed could not be undone. The
+  step leaves the history when nothing is left of it
+- An undo works after a redo that found nothing to delete, as the undo before it had not been applied
 - `MessageSequencer` of `@sakuzu/tsuzuri-client/testing` passes on the presences that follow a batch
   it refused and then took
 - A value of a member of the presence of another writer that waits for its serial is not shown over

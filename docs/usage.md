@@ -677,6 +677,8 @@ and returns a state of yours ([DocumentOpening][document-opening], [RulesState][
 - An edit of this instance that was refused for good, or skipped whole because of what others did
   meanwhile, leaves the shown state. It is kept in `replica.failed` with its reason, so that you can
   tell the user or offer it again
+- An edit too large for one batch is made as several. When only some of them are refused, the others
+  stay in the document, and in the history: an undo takes those back
 - An operation may be skipped alone, such as a move of a record another writer deleted. The
   `applied.operations` of `onReceived` has the result of each
 - `onClosing` tells why the sequencer ended the connection. When `retryable` is false, such as for a
