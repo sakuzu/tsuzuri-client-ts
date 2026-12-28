@@ -1006,6 +1006,62 @@ describe('a new writer id', () => {
     expect(opacity()).toBe(0.1);
   });
 
+  it('does not take a mark set before it for one of a batch that took the same number', () => {
+    const F = recordId(B, 1);
+    /** What the undo and the redo do at the end, with the writer id changed on the way or not */
+    const play = (change: boolean) => {
+      const { hub, clients } = setup(A, B);
+      const [a, b] = clients as [MemoryClient, MemoryClient];
+      b.edit([figure(F, L1, 'V')]);
+      syncClients(a, b);
+      a.history.edit([
+        { type: 'delete', id: F },
+        { type: 'set', id: L1, field: 'opacity', value: 0.5 },
+      ]);
+      syncClients(a, b);
+      const restore = (writer: string, batchNumber: number) =>
+        b.edit([{ type: 'restore', id: F, condition: { revision: { writer, batchNumber } } }]);
+      const send = () => {
+        for (const batch of b.replica.takeOutgoing()) hub.submit(batch);
+        b.receive();
+      };
+      restore(A, 1);
+      send();
+      const deleted = b.edit([{ type: 'delete', id: F }]);
+      send();
+      for (const back of ['undo', 'redo', 'undo', 'redo'] as const) {
+        a.history[back]();
+        a.replica.takeOutgoing();
+      }
+      // The undo is accepted, and the writer id changes before the undo comes back
+      const undo = a.replica.waiting[0] as Batch;
+      const answer = hub.submit(undo) as { serial: number };
+      a.replica.accept(undo.batchNumber, answer.serial);
+      if (change) {
+        a.history.changeWriter(a.replica.changeWriter('1DDDDDDDDDDDD', { reason: 'writerInUse' }));
+      }
+      a.receive();
+      restore(B, deleted);
+      send();
+      const waiting = [...a.replica.waiting] as Batch[];
+      const last = waiting.pop() as Batch;
+      for (const batch of waiting) {
+        hub.submit(batch);
+        a.receive();
+      }
+      a.replica.refuse(last.batchNumber, false, 'limit');
+      a.history.forgetBatch(last.batchNumber);
+      syncClients(a, b);
+      return (['undo', 'redo'] as const).map((back) => {
+        const made = a.history[back]() !== 'unchanged';
+        syncClients(a, b);
+        return [made, live(b, F), b.getShownValue(L1, 'opacity')];
+      });
+    };
+    expect(play(true)).toEqual(play(false));
+    expect(play(true).at(-1)).toEqual([true, false, 0.5]);
+  });
+
   it('after writer-in-use, every later batch names the writer id before, and the steps follow', () => {
     const { clients } = setup(A);
     const a = clients[0] as MemoryClient;

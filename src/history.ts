@@ -201,14 +201,15 @@ export interface StepNaming {
     T extends {
       /** The key */
       readonly key: TargetKey;
-      /** The batch of the undo or the redo that set its mark last (null for the step itself) */
+      /** The undo or the redo that set its mark last (null for the step itself) */
       readonly markedBy: number | null;
     },
   >(
     targets: readonly T[],
     key: TargetKey,
     of: unknown,
-    batch: number,
+    /** The undo or the redo whose marks go */
+    mark: number,
     put: (t: T) => void,
   ): T[] | undefined;
   /** An operation made again under a new writer id ({@link Replica.changeWriter}) */
@@ -613,7 +614,7 @@ interface Target {
   redo: Intent | null;
   /** Whether it is in effect (else taken back) */
   inEffect: boolean;
-  /** The batch of the undo or the redo that set its mark last (null for the step itself) */
+  /** The undo or the redo that set its mark last ({@link Action.mark}; null for the step itself) */
   markedBy: number | null;
   /**
    * The last redo that wrote it, when it was a delete: a restore that takes it back names it in
@@ -694,8 +695,13 @@ interface Action {
   /** The steps cut from it since, under a new writer id: the undo or the redo wrote them too */
   readonly cut?: readonly Step[];
   readonly direction: 'undo' | 'redo';
+  /**
+   * What its marks name: a number of its own in the history, not that of its batch, which another
+   * batch may have once the writer id changed
+   */
+  readonly mark: number;
   /** The targets each of its operations wrote, by the index of the operation */
-  readonly written: readonly (readonly TargetKey[])[];
+  written: readonly (readonly TargetKey[])[];
   /**
    * The characters of each of its operations that is a `textRestore`, in the order of the
    * targets it wrote (undefined for another operation)
@@ -746,6 +752,8 @@ export interface UndoHistoryOptions {
 export class UndoHistory {
   readonly #undo: Step[] = [];
   readonly #redo: Step[] = [];
+  /** The number of the next undo or redo ({@link Action.mark}) */
+  #nextMark = 1;
   /** The undos and redos that wait for their serials, by the writer and the number of their batch */
   readonly #actions = new Map<string, Action>();
   /** The batches the last write off the history made ({@link write}), while it is the last write */
@@ -1182,7 +1190,7 @@ export class UndoHistory {
       if (action.step !== step || action.direction === direction || !action.alone) return false;
       if (!this.replica.dropUnsent(last.batchNumber)) return false;
       this.#actions.delete(key);
-      for (const [key, m] of action.before) putBackMarks(step, key, null, m, last.batchNumber);
+      putBackMarks(step, wholeOf(action), action.mark);
       this.#pruneRedone([step]);
       return true;
     }
@@ -1332,11 +1340,12 @@ export class UndoHistory {
       }
       first ??= batch;
       report?.batches.push(batch);
+      const mark = this.#nextMark++;
       const before = new Map<TargetKey, Marks>();
       for (const list of writes.slice(from, at)) {
         for (const { target, inverse } of list) {
           before.set(target.key, marksOf(target));
-          target.markedBy = batch;
+          target.markedBy = mark;
           if (direction === 'undo') {
             target.inEffect = false;
             target.redo = inverse;
@@ -1352,6 +1361,7 @@ export class UndoHistory {
       this.#actions.set(batchKey(writer, batch), {
         step,
         direction,
+        mark,
         written: written.slice(from, at),
         characters: ops.slice(from, at).map(charactersOf),
         before,
@@ -1425,7 +1435,7 @@ export class UndoHistory {
     const action = this.#actions.get(key);
     if (action) {
       this.#actions.delete(key);
-      this.#takeMarks(action, n, r.applied);
+      this.#takeMarks(action, { writer, batchNumber: n }, r.applied);
       this.#settled(action);
       return;
     }
@@ -1482,9 +1492,9 @@ export class UndoHistory {
   }
 
   /** The marks of the targets an undo or a redo wrote, as the rules applied it */
-  #takeMarks(action: Action, batch: number, applied: Applied): void {
+  #takeMarks(action: Action, batch: BatchRef, applied: Applied): void {
     if (applied.skipped !== undefined) {
-      this.#notWritten(action, batch);
+      this.#notWritten(action);
       return;
     }
     const steps = [action.step, ...(action.cut ?? [])];
@@ -1493,7 +1503,7 @@ export class UndoHistory {
         ? steps.flatMap((s) => s.parts.flatMap((p) => (p.redone ? [p.redone] : [])))
         : [];
     const unchanged: TargetKey[] = [];
-    const later = this.#laterOf(action);
+    const back: MarksBack[] = [];
     action.written.forEach((keys, i) => {
       const status = applied.operations[i]?.status;
       const kept = status === 'applied' || status === 'unchanged' || status === 'tombstoned';
@@ -1519,17 +1529,16 @@ export class UndoHistory {
         if (decided !== undefined) {
           const left = (naming as StepNaming).notTaken(key, decided);
           if (left !== undefined) {
-            if (left !== null) putBackAll(action, key, left, m, batch);
+            if (left !== null) back.push({ key, of: left, marks: m });
             continue;
           }
         }
-        if (!kept || lostKeys?.has(key)) {
-          putBackAll(action, key, null, m, batch);
-          for (const a of later) if (a.before.get(key)?.markedBy === batch) a.before.set(key, m);
-        } else if (status === 'unchanged') unchanged.push(key);
+        if (!kept || lostKeys?.has(key)) back.push({ key, of: null, marks: m });
+        else if (status === 'unchanged') unchanged.push(key);
         else for (const of of redone) if (of.has(key)) of.set(key, true);
       }
     });
+    this.#putBack(action, back);
     if (action.direction === 'redo') this.#keepLastRedo(action, steps, unchanged, batch);
   }
 
@@ -1541,9 +1550,10 @@ export class UndoHistory {
     action: Action,
     steps: readonly Step[],
     unchanged: readonly TargetKey[],
-    batch: number,
+    batch: BatchRef,
   ): void {
-    const wrote = (r: BatchRef | null) => r !== null && r.batchNumber === batch;
+    const wrote = (r: BatchRef | null) =>
+      r !== null && r.batchNumber === batch.batchNumber && r.writer === batch.writer;
     const keys = new Set(unchanged);
     if (keys.size === 0) return;
     for (const step of steps) {
@@ -1575,11 +1585,32 @@ export class UndoHistory {
    * among the marks the undos and the redos of the step that wait after it hold as those before
    * them
    */
-  #notWritten(action: Action, batch: number): void {
-    const later = this.#laterOf(action);
-    for (const [key, m] of action.before) {
-      putBackAll(action, key, null, m, batch);
-      for (const a of later) if (a.before.get(key)?.markedBy === batch) a.before.set(key, m);
+  #notWritten(action: Action): void {
+    this.#putBack(action, wholeOf(action));
+  }
+
+  /**
+   * Puts back marks of before an undo or a redo: on its steps, and among the marks the undos and
+   * the redos of those steps that wait after it hold as those before them
+   */
+  #putBack(action: Action, back: readonly MarksBack[]): void {
+    if (back.length === 0) return;
+    const { mark } = action;
+    for (const step of [action.step, ...(action.cut ?? [])]) putBackMarks(step, back, mark);
+    for (const a of this.#laterOf(action)) {
+      const held = [...a.before].map(([key, marks]) => ({ key, whole: key, ...marks }));
+      const put = putBackOn(held, this.#naming, back, mark, (t, m) => Object.assign(t, m));
+      a.before.clear();
+      for (const { key, whole: _, ...marks } of put) a.before.set(key, marks);
+      if (put === held) continue;
+      // A key cut in pieces is cut among the targets the action wrote too
+      const pieces = new Map<TargetKey, TargetKey[]>();
+      for (const { key, whole } of put) {
+        const list = pieces.get(whole);
+        if (list) list.push(key);
+        else pieces.set(whole, [key]);
+      }
+      a.written = a.written.map((keys) => keys.flatMap((k) => pieces.get(k) ?? [k]));
     }
   }
 
@@ -1739,7 +1770,7 @@ export class UndoHistory {
     const action = this.#actions.get(batch);
     if (action) {
       this.#actions.delete(batch);
-      this.#notWritten(action, batchNumber);
+      this.#notWritten(action);
       this.#settled(action);
       return;
     }
@@ -1775,13 +1806,13 @@ export class UndoHistory {
       rows: rowsOf(change.previous, change.writer, change.rowRuns),
     };
     const gone = new Set(change.failed.map((f) => f.batch.batchNumber));
-    // Before the batches take their new numbers: a mark names the batch that set it by its number
+    // Before the batches take their new numbers, which may be those of the batches gone
     for (const f of change.failed) {
       const key = batchKey(change.previous, f.batch.batchNumber);
       const action = this.#actions.get(key);
       if (!action) continue;
       this.#actions.delete(key);
-      this.#notWritten(action, f.batch.batchNumber);
+      this.#notWritten(action);
     }
     for (const n of gone) {
       const step = this.#stepOf(change.previous, n);
@@ -1806,13 +1837,12 @@ export class UndoHistory {
         next: it.next === null ? null : (change.recordIds.get(it.next) ?? it.next),
       };
     };
-    const renumber = (n: number | null) => (n === null ? null : (change.renumbered.get(n) ?? n));
     const refOf = (r: BatchRef | null) =>
       r && (batches.get(batchKey(r.writer, r.batchNumber)) ?? r);
     const remapMarks = (m: Marks): Marks => ({
       inEffect: m.inEffect,
       redo: m.redo && remapIntent(m.redo),
-      markedBy: renumber(m.markedBy),
+      markedBy: m.markedBy,
       lastRedo: refOf(m.lastRedo),
       by: refOf(m.by),
     });
@@ -2577,20 +2607,65 @@ function charactersOf(op: Operation): readonly string[] | undefined {
   return op.type === 'textRestore' ? op.characters : undefined;
 }
 
-/** Puts back the marks of before an undo or a redo on the target of a key of a step it wrote */
-function putBackMarks(step: Step, key: TargetKey, of: unknown, m: Marks, batch: number): void {
-  const pieces = step.keys.naming?.putBack(targetsOf(step), key, of, batch, (t) => putMarks(t, m));
-  if (pieces) {
-    step.targets = pieces;
-    return;
-  }
-  const t = targetsOf(step).find((x) => x.key === key);
-  if (t && t.markedBy === batch) putMarks(t, m);
+/** The marks of a target to put back, of its records `of` (every record when null) */
+interface MarksBack {
+  readonly key: TargetKey;
+  readonly of: unknown;
+  readonly marks: Marks;
 }
 
-/** {@link putBackMarks} on the step of an undo or a redo, and on those cut from it */
-function putBackAll(action: Action, key: TargetKey, of: unknown, m: Marks, batch: number): void {
-  for (const step of [action.step, ...(action.cut ?? [])]) putBackMarks(step, key, of, m, batch);
+/** The marks of before of everything an undo or a redo wrote */
+function wholeOf(action: Action): MarksBack[] {
+  return [...action.before].map(([key, marks]) => ({ key, of: null, marks }));
+}
+
+/** Puts back the marks of before an undo or a redo on the targets of a step it wrote */
+function putBackMarks(step: Step, back: readonly MarksBack[], mark: number): void {
+  step.targets = putBackOn(targetsOf(step), step.keys.naming, back, mark, putMarks);
+}
+
+/**
+ * Puts back marks on the targets that still have those of the undo or the redo `mark`: the targets,
+ * the same array when none was cut. A target is found by its key, and all are looked at only for a
+ * key none has, that of a target cut since
+ */
+function putBackOn<T extends { readonly key: TargetKey; readonly markedBy: number | null }>(
+  targets: T[],
+  naming: StepNaming | undefined,
+  back: readonly MarksBack[],
+  mark: number,
+  put: (t: T, marks: Marks) => void,
+): T[] {
+  let all = targets;
+  let byKey = new Map(all.map((t) => [t.key, t]));
+  /** The targets cut since `all` was made, and their pieces */
+  const cut = new Map<T, T[]>();
+  const join = () => {
+    if (cut.size === 0) return;
+    all = all.flatMap((t) => cut.get(t) ?? [t]);
+    byKey = new Map(all.map((t) => [t.key, t]));
+    cut.clear();
+  };
+  for (const { key, of, marks } of back) {
+    if (!byKey.has(key)) join();
+    const t = byKey.get(key);
+    if (t && t.markedBy !== mark) continue;
+    if (t && of === null) {
+      put(t, marks);
+      continue;
+    }
+    const pieces = naming?.putBack(t ? [t] : all, key, of, mark, (x) => put(x, marks));
+    if (t && !pieces) put(t, marks);
+    else if (t && pieces && pieces.length > 1) {
+      cut.set(t, pieces);
+      byKey.delete(key);
+    } else if (!t && pieces && pieces.length > all.length) {
+      all = pieces;
+      byKey = new Map(all.map((x) => [x.key, x]));
+    }
+  }
+  join();
+  return all;
 }
 
 function newStep(

@@ -71,7 +71,9 @@ It changes:
   step leaves the history when nothing is left of it. What a redo made before the refusal writes of
   a batch refused is taken back by the next undo
 - An undo that did not take back a part of its step leaves that part to the next undo, also when a redo
-  after it was refused
+  waited after it or was refused, and when an extension names the step
+- The time to put back what an undo or a redo did not write grows with the number of its targets, no
+  longer with its square
 - The two steps a new writer id cuts a step taken back into are made again in their order
 - An undo works after a redo that found nothing to delete, as the undo before it had not been applied
 - `MessageSequencer` of `@sakuzu/tsuzuri-client/testing` passes on the presences that follow a batch
