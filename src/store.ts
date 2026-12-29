@@ -14,11 +14,12 @@ import type { Place } from './batch.js';
 import { bitOf, clearBit, copyBits } from './bits.js';
 import { TsuzuriError } from './errors.js';
 import { type FoldState, RecordFolder } from './fold.js';
+import type { GivenUp } from './given-up.js';
 import { base32, parseRecordId, recordId } from './ids.js';
 import { dropKey, entriesBut, isKeyRead, LazyMap } from './lazy-map.js';
 import { compareKeys, rowKey } from './order-key.js';
 import { PreviousRecords } from './previous-records.js';
-import { hasId, type RecordRun, type RecordSet } from './record-sets.js';
+import { hasId, idsOf, type RecordRun, type RecordSet, setOfIds } from './record-sets.js';
 import { RecordMap, RunTable } from './run-table.js';
 import { extensionsOf, fieldSchemaOf, type Schema } from './schema.js';
 import {
@@ -200,6 +201,22 @@ export interface RulesState {
   getRecord(id: string): DocumentRecord | undefined;
   /** Puts a record, or takes it away (undefined) */
   putRecord(id: string, record: DocumentRecord | undefined): void;
+  /**
+   * What an extension keeps of the records whose values it gave up (the protocol, section 22):
+   * undefined for none, and in a state that never held any. An object put is not changed after it
+   */
+  givenUp?: GivenUp | undefined;
+  /**
+   * Takes away many records at once: {@link getRecord} gives none of them from then on (optional;
+   * each is taken away with {@link putRecord} without it). A state may let go of the memory of their
+   * values later. The records are among those the state holds
+   */
+  takeRecords?(records: RecordSet): void;
+  /**
+   * The records that are not live, tombstones and those under one or of a detached attach among them
+   * (optional; every record is looked at without it, {@link hiddenRecords})
+   */
+  listHiddenRecords?(): RecordSet;
   /** The ids of the records placed under `parent` (null for the root), in any order */
   listChildIds(parent: string | null): Iterable<string>;
   /**
@@ -1065,6 +1082,7 @@ export interface ChildKeys {
  */
 export class MemoryRulesState implements RulesState {
   serial = 0;
+  givenUp: GivenUp | undefined = undefined;
   readonly #records = new RecordMap<DocumentRecord>();
   readonly #children = new ChildIndex();
   readonly #blocks = new Map<string, BlockState>();
@@ -1316,6 +1334,8 @@ export class OverlayRulesState implements RulesState {
   readonly #tellsRows: boolean;
   /** The serial of its own, of a state made over the state underneath (undefined for none) */
   #serial: number | undefined;
+  /** What it holds of its own of {@link RulesState.givenUp} (null: it reads that underneath) */
+  #givenUp: { readonly value: GivenUp | undefined } | null = null;
   /** The writes of many records kept to apply to each record when it is read */
   #many: HeldManyWrite[] = [];
   /** The rows of the attaches it holds of its own, of those put with them */
@@ -1374,6 +1394,19 @@ export class OverlayRulesState implements RulesState {
   set serial(s: number) {
     // Without a serial of its own, the serial is the one of the state underneath
     if (this.#serial !== undefined) this.#serial = s;
+  }
+
+  get givenUp(): GivenUp | undefined {
+    return this.#givenUp ? this.#givenUp.value : this.under.givenUp;
+  }
+
+  set givenUp(value: GivenUp | undefined) {
+    this.#givenUp = { value };
+  }
+
+  /** Whether it holds what an extension gave up of its own, which it does not read through */
+  get holdsGivenUp(): boolean {
+    return this.#givenUp !== null;
   }
 
   getAttachedRows(block: string): AttachedRows | undefined {
@@ -1757,6 +1790,7 @@ export class OverlayRulesState implements RulesState {
     this.#heldRows.clear();
     this.#apartRows.clear();
     this.#many = [];
+    this.#givenUp = null;
   }
 
   /** The number of records the overlay holds (the rows an attach put whole included) */
@@ -1800,6 +1834,8 @@ export class RecordingState implements RulesState {
   readonly before: PreviousRecords;
   /** The attaches as they were before the first write of each */
   readonly blocksBefore = new Map<string, BlockState | undefined>();
+  /** What an extension gave up as it was before the first change of it (undefined: not changed) */
+  givenUpBefore: { readonly value: GivenUp | undefined } | undefined = undefined;
   // What the target reads, when it does
   readonly getRecordHead?: (id: string) => RecordHead | undefined;
   readonly getAttachedRows?: (block: string) => AttachedRows | undefined;
@@ -1828,6 +1864,7 @@ export class RecordingState implements RulesState {
     count: number,
   ) => BlockState | undefined;
   readonly canHoldRecords?: (writer: string, first: number, count: number) => boolean;
+  readonly listHiddenRecords?: () => RecordSet;
 
   constructor(
     /** The state it writes to */
@@ -1851,6 +1888,8 @@ export class RecordingState implements RulesState {
     if (over) this.getOverlappingAttach = over;
     const may = t.canHoldRecords?.bind(t);
     if (may) this.canHoldRecords = may;
+    const hidden = t.listHiddenRecords?.bind(t);
+    if (hidden) this.listHiddenRecords = hidden;
     this.before = new PreviousRecords(this);
   }
 
@@ -1860,6 +1899,23 @@ export class RecordingState implements RulesState {
 
   set serial(s: number) {
     this.target.serial = s;
+  }
+
+  get givenUp(): GivenUp | undefined {
+    return this.target.givenUp;
+  }
+
+  set givenUp(value: GivenUp | undefined) {
+    this.givenUpBefore ??= { value: this.target.givenUp };
+    this.target.givenUp = value;
+  }
+
+  /**
+   * The records taken away because an extension gave up their values are not kept as they were: no
+   * batch is taken back over it
+   */
+  takeRecords(records: RecordSet): void {
+    takeRecordsOf(this.target, records);
   }
 
   getRecord(id: string): DocumentRecord | undefined {
@@ -1940,6 +1996,38 @@ export function isLive(state: RulesState, id: string): boolean {
     if (++guard > 1_000_000) throw new TsuzuriError('invalidState', 'a cycle of places');
   }
   return true;
+}
+
+/**
+ * The records of a state that are not live ({@link isLive}), read as the state tells them, or
+ * looked at one by one
+ */
+export function hiddenRecords(state: RulesState): RecordSet {
+  if (state.listHiddenRecords) return state.listHiddenRecords();
+  // Whether what is under a record is live, for the records something is under
+  const live = new Map<string, boolean>();
+  const hidden: string[] = [];
+  for (const id of state.listRecordIds()) {
+    const h = state.getRecordHead ? state.getRecordHead(id) : headOf(state.getRecord(id));
+    if (!h) continue;
+    let shows = !h.deleted && (h.block === null || state.getBlock(h.block)?.attached !== false);
+    if (shows && h.parent !== null) {
+      let under = live.get(h.parent);
+      if (under === undefined) {
+        under = isLive(state, h.parent);
+        live.set(h.parent, under);
+      }
+      shows = under;
+    }
+    if (!shows) hidden.push(id);
+  }
+  return setOfIds(hidden);
+}
+
+/** Takes away many records of a state at once ({@link RulesState.takeRecords}), or one by one */
+export function takeRecordsOf(state: RulesState, records: RecordSet): void {
+  if (state.takeRecords) state.takeRecords(records);
+  else for (const id of idsOf(records)) state.putRecord(id, undefined);
 }
 
 /**

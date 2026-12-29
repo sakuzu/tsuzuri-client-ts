@@ -18,7 +18,7 @@
  */
 
 import { decodeCanonicalValue, encodeCanonicalValue, type Value } from '@sakuzu/tabane';
-import type { SkipReason } from './apply.js';
+import type { Applied, SkipReason } from './apply.js';
 import type { Batch } from './batch.js';
 import type { FailedBatch, FailedBatchReason } from './replica.js';
 
@@ -53,6 +53,20 @@ export interface LocalBatchStore {
    * `Replica.dropUnsent`)
    */
   delete(writerId: string, batchNumber: number): Promise<void>;
+  /**
+   * Forgets a batch that waits because it has its serial, in place of {@link delete}: called once
+   * the confirmed state reached that serial, and before a batch after it is applied, unless the
+   * replica opened from a snapshot that holds more. A store that has it may keep what the document
+   * does not hold of the batch: what it wrote over what is no more there, for instance. A store
+   * without it is given `delete`. A batch the sequencer accepted when the replica is closed with
+   * `schema` is given to `delete`: its serial is not reached
+   *
+   * @param batch - The batch as it was sent
+   * @param serial - Its serial
+   * @param applied - What applying it did, operation by operation. Undefined when it was not
+   *   applied here: the replica opened from a snapshot that holds it already
+   */
+  accept?(batch: Batch, serial: number, applied: Applied | undefined): Promise<void>;
   /** Keeps a batch not saved: it no longer waits (its row of a waiting batch goes with it) */
   putFailed(failed: FailedBatch): Promise<void>;
   /** Forgets a batch not saved (the writer wrote it again, or let it go) */

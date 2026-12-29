@@ -19,6 +19,7 @@ import {
   writeManifest,
 } from '@sakuzu/tabane';
 import { describe, expect, it, vi } from 'vitest';
+import type { Applied } from '../src/apply.js';
 import type { Batch, Operation, SequencedBatch } from '../src/batch.js';
 import type { BlockStore } from '../src/block-gate.js';
 import { compactMessage, WriterTable } from '../src/compact.js';
@@ -110,6 +111,22 @@ class ChangingStore extends RecordingStore {
 
   async putDropped(batch: Batch): Promise<void> {
     this.calls.push(`putDropped ${key(batch)}`);
+  }
+}
+
+/** A store that takes a batch that has its serial in a call of its own */
+class AcceptingStore extends RecordingStore {
+  /** The batches accepted, with their serials and the statuses of their operations */
+  readonly accepted: [string, number, string[] | null][] = [];
+  /** The serial of the confirmed state at each call */
+  readonly serials: number[] = [];
+  confirmed: (() => number) | undefined;
+
+  async accept(batch: Batch, serial: number, applied: Applied | undefined): Promise<void> {
+    this.calls.push(`accept ${key(batch)}`);
+    this.accepted.push([key(batch), serial, applied?.operations.map((o) => o.status) ?? null]);
+    this.serials.push(this.confirmed?.() ?? -1);
+    await MemoryLocalBatchStore.prototype.delete.call(this, batch.writer, batch.batchNumber);
   }
 }
 
@@ -659,6 +676,116 @@ describe('the local store of a connection', () => {
     expect(b.replica.confirmed.getRecord(id)?.fields.get('p.name')).toBe('first');
     expect(b.replica.confirmed.getRecord(id)?.deleted).toBe(true);
     await until(async () => (await store.list()).waiting.length === 0);
+  });
+});
+
+describe('a local store that takes a batch that has its serial', () => {
+  const accepting = (replica: Replica) => {
+    const store = new AcceptingStore();
+    store.confirmed = () => replica.confirmed.serial;
+    return store;
+  };
+
+  it('is given what applying it did, own and adopted, once the confirmed state reached its serial', async () => {
+    const adopted = waiting(C, 1, [
+      { type: 'set', id: L1, field: 'name', value: 'C' },
+      { type: 'set', id: L1, field: 'name', value: 'C' },
+    ]);
+    const replica = new Replica({ schema: DRAWING, writer: A });
+    const store = accepting(replica);
+    const c = handClient({ replica, localBatches: store, adopted: [adopted] });
+    c.connection.connect();
+    await c.welcome(1);
+    c.history.edit([layer(A, 1, 'W')]);
+    c.connection.sendWaiting();
+    c.transport.tell({ type: 'accepted', writer: A, batchNumber: 1, serial: 2 });
+    c.transport.tell({ type: 'accepted', writer: C, batchNumber: 1, serial: 3 });
+    expect(store.accepted).toEqual([
+      [`${A}/1`, 2, ['applied']],
+      [`${C}/1`, 3, ['applied', 'unchanged']],
+    ]);
+    expect(store.serials).toEqual([2, 3]);
+    expect(store.calls.filter((x) => x.startsWith('delete'))).toEqual([]);
+  });
+
+  it('is given no result of one a snapshot holds, own and adopted, with its serial', async () => {
+    const adopted = waiting(C, 1, [layer(C, 1, 'X')]);
+    const { reference, blocks } = snapshotOf(
+      stateOf([
+        sequenced(B, 1, 2, [layer(B, 1, 'Y')]),
+        sequenced(A, 1, 3, [layer(A, 1, 'W')]),
+        { ...adopted, serial: 4 },
+        sequenced(B, 2, 5, [layer(B, 2, 'Z')]),
+      ]),
+      'snap',
+    );
+    const replica = new Replica({ schema: DRAWING, writer: A });
+    const store = accepting(replica);
+    const c = handClient({ replica, localBatches: store, adopted: [adopted], blocks });
+    c.connection.connect();
+    await c.welcome(1);
+    c.history.edit([layer(A, 1, 'W')]);
+    c.connection.sendWaiting();
+    c.transport.tell({ type: 'accepted', writer: A, batchNumber: 1, serial: 3 });
+    c.transport.tell({ type: 'accepted', writer: C, batchNumber: 1, serial: 4 });
+    expect(store.accepted).toEqual([]);
+    c.transport.tell({ type: 'reset', snapshot: reference as unknown as Value });
+    await until(() => c.connection.status === 'online');
+    expect(store.accepted).toEqual([
+      [`${A}/1`, 3, null],
+      [`${C}/1`, 4, null],
+    ]);
+    expect(store.serials).toEqual([5, 5]);
+  });
+
+  it('is given the serial of an own batch the replica kept as accepted, which a snapshot holds', async () => {
+    const replica = new HoldingReplica({ schema: DRAWING, writer: A });
+    const own = [layer(A, 1, 'W')];
+    const { reference, blocks } = snapshotOf(
+      stateOf([sequenced(A, 1, 2, own), sequenced(B, 1, 3, [layer(B, 1, 'X')])]),
+      'snap',
+    );
+    const store = accepting(replica);
+    const c = handClient({ replica, localBatches: store, blocks });
+    c.connection.connect();
+    await c.welcome(1);
+    c.history.edit(own);
+    c.connection.sendWaiting();
+    replica.holding = true;
+    c.transport.tell({ type: 'accepted', writer: A, batchNumber: 1, serial: 2 });
+    expect(replica.acceptedSerialOf(A, 1)).toBe(2);
+    replica.holding = false;
+    c.transport.tell({ type: 'reset', snapshot: reference as unknown as Value });
+    await until(() => c.connection.status === 'online');
+    expect(store.accepted).toEqual([[`${A}/1`, 2, null]]);
+    expect(store.of({ writer: A, batchNumber: 1 })).toEqual([`put ${A}/1`, `accept ${A}/1`]);
+  });
+
+  it('is told to delete one never sent, and one the sequencer took as it closes with schema', async () => {
+    const replica = new HoldingReplica({ schema: DRAWING, writer: A });
+    const store = accepting(replica);
+    const adopted = waiting(C, 1, [layer(C, 1, 'X')]);
+    const c = handClient({ replica, localBatches: store, adopted: [adopted] });
+    c.connection.connect();
+    await c.welcome(1);
+    c.history.edit([layer(A, 1, 'W')]);
+    c.connection.sendWaiting();
+    replica.holding = true;
+    c.transport.tell({ type: 'accepted', writer: A, batchNumber: 1, serial: 2 });
+    c.transport.tell({ type: 'accepted', writer: C, batchNumber: 1, serial: 3 });
+    c.transport.tell({ type: 'closing', reason: 'schema', retryable: false });
+    expect(store.accepted).toEqual([]);
+    expect(store.of({ writer: A, batchNumber: 1 })).toEqual([`put ${A}/1`, `delete ${A}/1`]);
+    expect(store.of(adopted)).toEqual([`delete ${C}/1`]);
+    // An undo that drops the batch before it is sent
+    const other = new Replica({ schema: DRAWING, writer: A });
+    const kept = accepting(other);
+    const d = handClient({ replica: other, localBatches: kept });
+    d.history.edit([layer(A, 1, 'W')]);
+    d.connection.sendWaiting();
+    d.history.undo();
+    d.connection.sendWaiting();
+    expect(kept.of({ writer: A, batchNumber: 1 })).toEqual([`put ${A}/1`, `delete ${A}/1`]);
   });
 });
 

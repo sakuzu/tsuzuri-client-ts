@@ -968,12 +968,18 @@ export class Connection {
   }
 
   /**
-   * A batch of the replica has its serial: it leaves the local store, where a connection before
-   * may have put it too
+   * A batch of the replica, or one adopted, has its serial, and the confirmed state reached it: it
+   * leaves the local store (`LocalBatchStore.accept`), where a connection before may have put it too
+   *
+   * @param applied - What applying it did (undefined: a snapshot the replica opened from holds it)
    */
-  #forget(writer: string, batchNumber: number): void {
-    this.#kept.delete(batchKey(writer, batchNumber));
-    this.#store(this.#options.localBatches?.delete(writer, batchNumber) ?? Promise.resolve());
+  #leaveStore(batch: Batch, serial: number, applied?: Applied): void {
+    this.#kept.delete(keyOf(batch));
+    const store = this.#options.localBatches;
+    if (!store) return;
+    this.#store(
+      store.accept?.(batch, serial, applied) ?? store.delete(batch.writer, batch.batchNumber),
+    );
   }
 
   /** A write of the local store: what fails is told */
@@ -1384,16 +1390,19 @@ export class Connection {
       for (const [serial, due] of [...this.#due]) {
         if (serial <= state.serial && 'batch' in due) this.#due.delete(serial);
       }
-      const waited = this.#replica.waiting;
+      const waited = this.#replica.waiting.map((batch) => ({
+        batch,
+        serial: this.#replica.acceptedSerialOf(batch.writer, batch.batchNumber) ?? state.serial,
+      }));
       this.#replica.resetFromSnapshot(state, snapshot);
       // The batches kept as accepted that the snapshot holds left as it opened
       const waits = new Set(this.#replica.waiting.map(keyOf));
-      const left = waited.filter((b) => !waits.has(keyOf(b)));
-      for (const b of left) this.#forget(b.writer, b.batchNumber);
+      const left = waited.filter(({ batch }) => !waits.has(keyOf(batch)));
+      for (const { batch, serial } of left) this.#leaveStore(batch, serial);
       let told = this.#tell(() => {
         for (const listener of [...this.#resetListeners]) listener(reference);
       });
-      for (const batch of left) {
+      for (const { batch } of left) {
         if (told === 'same') told = this.#tellAlreadyConfirmed({ batch });
       }
       // The replica opened again applies the batches due: a stop before it is over
@@ -1736,7 +1745,7 @@ export class Connection {
         const { received, alreadyConfirmed } = this.#replica.accept(batchNumber, serial, stamps);
         if (received) this.#received(received);
         if (alreadyConfirmed) {
-          this.#forget(writer, batchNumber);
+          this.#leaveStore(alreadyConfirmed.batch, serial);
           this.#tellAlreadyConfirmed(alreadyConfirmed);
         }
         continue;
@@ -1744,7 +1753,7 @@ export class Connection {
       const adopted = this.#adopted.get(batchKey(writer, batchNumber));
       if (!adopted) continue;
       this.#adoptedInUse.delete(writer);
-      this.#settleAdopted(adopted, 'accepted');
+      this.#settleAdopted(adopted, 'accepted', {}, serial);
     }
   }
 
@@ -1837,17 +1846,21 @@ export class Connection {
       return;
     }
     const whole = applied.operations.every((o) => WHOLE_STATUSES.has(o.status));
-    this.#settleAdopted(batch, whole ? 'accepted' : 'partial', { applied });
+    this.#settleAdopted(batch, whole ? 'accepted' : 'partial', { applied }, applied.serial);
   }
 
   /**
    * Settles a batch adopted, once: it leaves the batches adopted, the local store is written as it
    * settled, and the listeners are told. What follows goes on whatever a listener did
+   *
+   * @param serial - The serial of one accepted, which the confirmed state reached (undefined when
+   *   the replica is closed before it)
    */
   #settleAdopted(
     batch: Batch,
     outcome: AdoptedOutcome,
     told: Pick<AdoptedSettlement, 'reason' | 'skipReason' | 'applied'> = {},
+    serial?: number,
   ): void {
     const key = keyOf(batch);
     if (!this.#adopted.delete(key)) return;
@@ -1855,7 +1868,8 @@ export class Connection {
     const store = this.#options.localBatches;
     if (store) {
       if (outcome === 'accepted' || outcome === 'partial') {
-        this.#store(store.delete(batch.writer, batch.batchNumber));
+        if (serial !== undefined) this.#leaveStore(batch, serial, told.applied);
+        else this.#store(store.delete(batch.writer, batch.batchNumber));
       } else if (outcome === 'failed' && told.reason) {
         const { reason, skipReason } = told;
         this.#store(store.putFailed({ batch, reason, ...(skipReason && { skipReason }) }));
@@ -1958,7 +1972,7 @@ export class Connection {
       // One skipped whole is kept for the writer: it is put as failed at once, in place of its
       // row, so that a stop before the end of the batches due loses no row
       if (r.applied.skipped) this.#keep();
-      else this.#forget(r.batch.writer, r.batch.batchNumber);
+      else this.#leaveStore(r.batch, r.applied.serial, r.applied);
     }
     this.#tell(() => {
       for (const listener of [...this.#receivedListeners]) listener(r);

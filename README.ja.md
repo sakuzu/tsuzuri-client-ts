@@ -122,7 +122,7 @@ console.log(b.getShownValue(note, 'color')); // 'blue'
 ## 版
 
 パッケージの版は semantic versioning に従い、プロトコルの版とは別に付けます。変更は
-[CHANGELOG.md](CHANGELOG.md) に書きます (英語のみ)。1.1.0 は Tsuzuri 1.0.0 を実装し、そのテストベクトルを
+[CHANGELOG.md](CHANGELOG.md) に書きます (英語のみ)。1.1.0 は Tsuzuri 1.1.0 を実装し、そのテストベクトルを
 通します。`@sakuzu/tsuzuri-client/rules` と、`@sakuzu/tsuzuri-client/testing` のうち拡張のテストのための名前
 (`MessageSequencer` など) は、この約束に入りません。使う時は、マイナーバージョンを 1 つに固定してください
 (`~1.1.0`)。

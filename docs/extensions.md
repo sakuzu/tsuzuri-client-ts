@@ -102,6 +102,11 @@ number or a setting would make the replicas drift apart.
 - what a `replace` puts (`replace`)
 - the records a batch is applied again to (`only`), and whether a check that fails skips its
   operation alone (`skipAlone`)
+- whether the batch is skipped whole, and why (`skipsWhole`)
+
+An operation alone in its batch may also give up the values of records that are not live, with
+`giveUp` of its context. The state keeps what your extension puts there (`givenUp`), the ids at
+least, and an operation of the protocol on one of them is answered as on a record that is not live.
 
 The entry also has the parts the rules are made of, to build on: a state over another
 (`OverlayRulesState`), one that records what was there before (`RecordingState`), and sets of
@@ -123,7 +128,8 @@ records (`RecordSet`, `union`, `subtract` and others).
   `Replica.viewNow` hands it to the product, which gives it back to `write`
 - `useStepNaming` gives a history how your extension takes a step back by naming it in one operation
 - An extension that marks the batches it writes adds its marks to `WriteMark` by declaration merging
-  of `ExtensionMarks`, and its statuses to `OperationStatus` by that of `ExtensionStatuses`
+  of `ExtensionMarks`, and its statuses to `OperationStatus` by that of `ExtensionStatuses`.
+  Its reasons to skip a batch whole go in `ExtensionReasons` the same way
 
 ## Messages of your own
 

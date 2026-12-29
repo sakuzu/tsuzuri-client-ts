@@ -14,6 +14,7 @@ export {
   type ApplyEnvironment,
   applyBatch,
   type BlockSource,
+  type ExtensionReasons,
   type ExtensionStatuses,
   type OperationResult,
   type OperationStatus,
@@ -96,6 +97,7 @@ export {
   type IdKind,
   type ShapeRevisions,
 } from './extension.js';
+export { type GivenUp, type GivenUpGroup, GivenUpIds } from './given-up.js';
 export {
   type ExtensionHistoryResults,
   type HistoryResult,

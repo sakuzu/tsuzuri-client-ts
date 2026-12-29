@@ -6,7 +6,7 @@ apart from the version of the protocol it implements, and each version published
 
 ## [1.1.0] - Unreleased
 
-It implements Tsuzuri 1.0.0, as 1.0.0 does. It adds:
+It implements Tsuzuri 1.1.0, whose rules are those of 1.0.0. It adds:
 
 - The command `tsuzuri-check-sequencer`, and `checkSequencer` in
   `@sakuzu/tsuzuri-client/sequencer-check`: they connect to a sequencer that runs, whatever it is
@@ -26,6 +26,14 @@ It implements Tsuzuri 1.0.0, as 1.0.0 does. It adds:
   has `view` and `remapMembers`, and its `members` is given what a batch is written from. The option
   `seen` stays, for a replica of the protocol alone
 - `valueOfField` gives the value of one field of a record, without reading the others
+- `LocalBatchStore.accept` (optional) is given a batch that leaves the store because it has its
+  serial, with that serial and what applying it did: a store may keep what the document does not hold
+  of it. A store without it is given `delete`, as before
+- For the authors of extensions, what Tsuzuri 1.1.0 lets one do in its section 22: an operation may
+  give up the values of records that are not live and keep their ids (`OperationContext.giveUp`,
+  `GivenUpIds`, `RulesState.givenUp`), and the operations of the protocol on such a record are
+  answered as on one that is not live. An extension may also skip a batch whole for a reason of its
+  own (`BatchRules.skipsWhole`, `ExtensionReasons`)
 - The example of a server takes the schema of a product, and what to write first into a new document,
   from a file (`DOCUMENT_FILE`)
 

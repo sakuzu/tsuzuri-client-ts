@@ -124,7 +124,7 @@ batch ([Write and read](docs/usage.md#write-and-read)).
 ## Versions
 
 The package follows semantic versioning, apart from the version of the protocol, and
-[CHANGELOG.md](CHANGELOG.md) records the changes. Version 1.1.0 implements Tsuzuri 1.0.0 and passes
+[CHANGELOG.md](CHANGELOG.md) records the changes. Version 1.1.0 implements Tsuzuri 1.1.0 and passes
 its test vectors. The promise does not cover `@sakuzu/tsuzuri-client/rules`, nor the names of
 `@sakuzu/tsuzuri-client/testing` for the tests of an extension (`MessageSequencer` among them):
 depend on one minor version (`~1.1.0`) if you use them.

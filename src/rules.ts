@@ -63,17 +63,19 @@ export {
   useReplicaRules,
 } from './replica.js';
 export { RecordMap, RecordNumbers, RunTable } from './run-table.js';
-export { isSelection, selectionSet } from './selection.js';
+export { isSelection, rowRunOf, selectionSet } from './selection.js';
 export { cloneShape, deletedAncestor } from './shape.js';
 export { sharedBlocksOf } from './snapshot.js';
 export {
   attachOver,
+  hiddenRecords,
   lastWrittenByReplace,
   liveRunsOf,
   type ManyWrite,
   mayHoldRecords,
   OverlayRulesState,
   RecordingState,
+  takeRecordsOf,
 } from './store.js';
 export { readStoreFile } from './store-files.js';
 export { cloneText } from './text.js';

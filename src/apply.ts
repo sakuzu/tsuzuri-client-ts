@@ -50,6 +50,7 @@ import {
   type VertexRestoreOperation,
 } from './batch.js';
 import { TsuzuriError } from './errors.js';
+import type { GivenUp } from './given-up.js';
 import {
   elementId,
   FIXED_WRITER,
@@ -76,7 +77,7 @@ import {
   parseVersion,
   type Schema,
 } from './schema.js';
-import { isSelection, selectionSet } from './selection.js';
+import { isSelection, rowRunOf, selectionSet } from './selection.js';
 import {
   buildElements,
   cloneShape,
@@ -105,6 +106,7 @@ import {
   type RecordHead,
   type RulesState,
   revisionOf,
+  takeRecordsOf,
   valueOfField,
 } from './store.js';
 import { loadSummary, type Summary } from './summary.js';
@@ -142,7 +144,16 @@ export type SkipReason =
   /** The operation is malformed, its value does not fit the field, or a point does not fit the axes of its shape */
   | 'invalid'
   /** The operation is of a type this implementation does not define */
-  | 'unsupported';
+  | 'unsupported'
+  | keyof ExtensionReasons;
+
+/**
+ * The reasons an extension adds, for which a batch is skipped whole (the protocol, section 22), as
+ * the keys of this interface: an extension adds one by declaring it in this interface of this module
+ * (`declare module`). The protocol adds none
+ */
+// biome-ignore lint/suspicious/noEmptyInterface: the reasons of extensions are declared into it
+export interface ExtensionReasons {}
 
 /**
  * The statuses an extension adds to the results of operations (the protocol, section 22), as the
@@ -219,6 +230,18 @@ export interface Applied {
   readonly rows?: readonly RecordRun[];
   /** The blocks it attached or detached */
   readonly blocks: ReadonlySet<string>;
+  /**
+   * The records whose values an operation of an extension gave up (the protocol, section 22), and
+   * the attaches it gave up with them, by their names: the state holds none of them any more. None
+   * of them was live, and they are not in {@link touched} nor in {@link blocks} (undefined when it
+   * gave up none)
+   */
+  readonly gaveUp?: {
+    /** The records */
+    readonly records: RecordSet;
+    /** The names of the attaches */
+    readonly blocks: readonly string[];
+  };
 }
 
 /** The rows of the blocks, by name */
@@ -289,6 +312,13 @@ export interface OperationContext {
   readonly only?: RecordSet;
   /** A record to change whole: the batch's own copy of it, of its shapes too */
   writeWhole(id: string): DocumentRecord;
+  /**
+   * Gives up the values of records that are not live, and attaches no row of which is a record any
+   * more (the protocol, section 22): the state holds none of them once the batch is applied, and
+   * `givenUp` is what it holds of them from then on ({@link RulesState.givenUp}). For an operation
+   * alone in its batch, once
+   */
+  giveUp(givenUp: GivenUp, records: RecordSet, blocks: readonly string[]): void;
 }
 
 /** What an operation an extension adds did, or why it stopped */
@@ -326,6 +356,11 @@ export interface AddedOperation {
 export interface BatchRules {
   /** The operations the extension adds, by their type */
   readonly operations?: ReadonlyMap<string, AddedOperation>;
+  /**
+   * Why the batch is skipped whole, with the index -1, asked once its header is found of its form
+   * (undefined: it is applied)
+   */
+  skipsWhole?(): SkipReason | undefined;
   /**
    * The status of an operation, decided before its checks: it is neither checked nor applied
    * (undefined: it is). `state` holds what the batch wrote before it
@@ -388,6 +423,32 @@ class Skip {
  */
 class Alone {
   constructor(readonly status: 'conditionFailed' | 'missing' | 'notLive') {}
+}
+
+/**
+ * An operation that names a record whose values an extension gave up, where the order of the checks
+ * looks the record up (the protocol, section 22): it is skipped alone, with the status of an
+ * operation of its type on what is not live ({@link statusOnGivenUp})
+ */
+class OnGivenUp {}
+
+/**
+ * The status of an operation on a record whose values an extension gave up: there is no tombstone
+ * to keep a value in, no revision of a delete for a condition to hold, and nothing to delete
+ */
+function statusOnGivenUp(type: string): OperationStatus {
+  switch (type) {
+    case 'delete':
+    case 'deleteMany':
+      return 'unchanged';
+    case 'restore':
+    case 'restoreMany':
+      return 'conditionFailed';
+    case 'place':
+      return 'notLive';
+    default:
+      return 'tombstoned';
+  }
 }
 
 function isStr(v: unknown): v is string {
@@ -560,6 +621,8 @@ class BatchRun {
 
   /** What the rules of an extension decide of the batch (undefined: none) */
   readonly #rules: BatchRules | undefined;
+  /** What an operation of an extension gave up ({@link OperationContext.giveUp}) */
+  #gaveUp: Applied['gaveUp'];
 
   constructor(
     readonly target: RulesState,
@@ -601,6 +664,8 @@ class BatchRun {
     ) {
       return this.#finish({ reason: 'invalid', operation: -1 }, []);
     }
+    const reason = this.#rules?.skipsWhole?.();
+    if (reason !== undefined) return this.#finish({ reason, operation: -1 }, []);
     for (let i = 0; i < this.b.operations.length; i++) {
       const op = this.b.operations[i];
       if (i % RECORDS_OF_PART === RECORDS_OF_PART - 1) yield;
@@ -612,6 +677,9 @@ class BatchRun {
       } catch (e) {
         if (e instanceof Alone) {
           result = takesLost(op) ? { status: e.status, lost: [] } : { status: e.status };
+        } else if (e instanceof OnGivenUp) {
+          const status = statusOnGivenUp(op.type);
+          result = takesLost(op) ? { status, lost: [] } : { status };
         } else if (!(e instanceof Skip)) {
           throw e;
         } else if (this.#rules?.skipAlone) {
@@ -651,6 +719,11 @@ class BatchRun {
       if (++put % RECORDS_OF_PART === 0) yield;
     }
     for (const [name, b] of this.state.heldBlocks()) this.target.putBlock(name, b ?? undefined);
+    if (this.#gaveUp) {
+      takeRecordsOf(this.target, this.#gaveUp.records);
+      for (const name of this.#gaveUp.blocks) this.target.putBlock(name, undefined);
+    }
+    if (this.state.holdsGivenUp) this.target.givenUp = this.state.givenUp;
     return this.#finish(undefined, results);
   }
 
@@ -665,6 +738,7 @@ class BatchRun {
       ...(!skipped && this.#rows.length > 0 && { rows: this.#rows }),
       ...(!skipped && this.#blocks.size === 0 && { written: this.#written }),
       blocks: skipped ? new Set() : this.#blocks,
+      ...(!skipped && this.#gaveUp && { gaveUp: this.#gaveUp }),
     };
   }
 
@@ -759,15 +833,23 @@ class BatchRun {
   #head(id: unknown): RecordHead {
     if (!isStr(id)) throw new Skip('invalid');
     const h = this.state.getRecordHead(id);
-    if (!h) throw new Skip('missing');
+    if (!h) throw this.#isGivenUp(id) ? new OnGivenUp() : new Skip('missing');
     return h;
   }
 
-  /** The record an operation names: the id is a string (`invalid`), the record exists (`missing`) */
+  /** Whether an id is that of a record whose values an extension gave up (the state holds none) */
+  #isGivenUp(id: string): boolean {
+    return this.state.givenUp?.ids.has(id) === true;
+  }
+
+  /**
+   * The record an operation names: the id is a string (`invalid`), the record exists (`missing`), and
+   * its values were not given up ({@link OnGivenUp})
+   */
   #rec(id: unknown): DocumentRecord {
     if (!isStr(id)) throw new Skip('invalid');
     const r = this.state.getRecord(id);
-    if (!r) throw new Skip('missing');
+    if (!r) throw this.#isGivenUp(id) ? new OnGivenUp() : new Skip('missing');
     return r;
   }
 
@@ -781,8 +863,8 @@ class BatchRun {
 
   /**
    * Checks a place for a record of a kind, in the order of the protocol, Appendix B: its form,
-   * then the root or a parent that is there, and a parent that may hold the kind. Returns whether
-   * the parent is live
+   * then the root or a parent that is there, and a parent that may hold the kind. A parent whose
+   * values were given up is not live, and its kind is not known. Returns whether the parent is live
    */
   #checkPlace(kind: string, place: unknown): boolean {
     if (!isPlainObject(place)) throw new Skip('invalid');
@@ -795,7 +877,10 @@ class BatchRun {
       return true;
     }
     const parent = this.state.getRecord(p.parent);
-    if (!parent) throw new Skip('parentMissing');
+    if (!parent) {
+      if (this.#isGivenUp(p.parent)) return false;
+      throw new Skip('parentMissing');
+    }
     if (!canPlace(this.env.schema, kind, parent.kind)) throw new Skip('parentKind');
     return isLive(this.state, p.parent);
   }
@@ -888,6 +973,10 @@ class BatchRun {
       ...(env.scope && { scope: env.scope }),
       ...(this.#rules?.only && { only: this.#rules.only }),
       writeWhole: (id) => this.#writeShapes(id),
+      giveUp: (givenUp, records, blocks) => {
+        this.state.givenUp = givenUp;
+        this.#gaveUp = { records, blocks };
+      },
     };
   }
 
@@ -998,7 +1087,7 @@ class BatchRun {
       if (!isFieldName(k)) throw new Skip('invalid');
       this.#value(op.kind, k, v);
     }
-    if (this.state.getRecord(op.id)) throw new Skip('exists');
+    if (this.state.getRecord(op.id) || this.#isGivenUp(op.id)) throw new Skip('exists');
     const placed = isPlacedKind(this.env.schema, op.kind);
     if (placed && op.place === undefined) throw new Skip('notPlaceable');
     if (!placed && op.place !== undefined) throw new Skip('notPlaceable');
@@ -1033,7 +1122,8 @@ class BatchRun {
    * checked and written once. Each record is then written as a `set` writes it: the same value is
    * `unchanged` for it, and a record that is not live keeps the value in its tombstone. The
    * operation is `applied` when it changed a record that is live, else `tombstoned` when it changed
-   * one that is not, else `unchanged`
+   * one that is not, else `unchanged`. The records whose values were given up are passed over, and
+   * it is `tombstoned` when it names no other
    */
   /** Whether an operation is a `setMany` applied whole (not again to some records only) */
   #isPlainSetMany(op: Operation): boolean {
@@ -1061,10 +1151,16 @@ class BatchRun {
     const seen = new Set<string>();
     const records: { id: string; kind: string }[] = [];
     const kinds = new Set<string>();
+    /** The records passed over: their values were given up */
+    let passed = 0;
     const check = (id: string) => {
       if (seen.has(id)) return;
       seen.add(id);
       if ((scope && !scope.has(id)) || (only && !hasId(only, id))) return;
+      if (this.#isGivenUp(id)) {
+        passed++;
+        return;
+      }
       const { kind } = this.#head(id);
       if (!kinds.has(kind)) {
         if (has) this.#value(kind, field, op.value);
@@ -1074,14 +1170,10 @@ class BatchRun {
       records.push({ id, kind });
     };
     for (const [name, list] of op.selection.rows ?? []) {
-      if (list.length === 0) continue;
-      const b = this.state.getBlock(name);
-      if (!b) throw new Skip('missing');
       for (const x of list) {
         const [first, count] = typeof x === 'number' ? [x, 1] : x;
         for (let i = first; i < first + count; i++) {
-          if (i >= b.count) throw new Skip('missing');
-          check(recordId(b.writer, b.first + i));
+          check(this.#rowId(name, i));
           if (seen.size % RECORDS_OF_PART === 0) yield;
         }
       }
@@ -1090,6 +1182,7 @@ class BatchRun {
       check(id);
       if (seen.size % RECORDS_OF_PART === 0) yield;
     }
+    if (passed > 0 && records.length === 0) throw new OnGivenUp();
     const rules = this.#rules;
     if (rules?.afterChecks) {
       const status = rules.afterChecks(index);
@@ -1285,8 +1378,8 @@ class BatchRun {
    * The records of the selection of an operation of many records, each once, in the order of the
    * selection (the rows, then the ids): the form of the selection (`invalid`), then a block that
    * is not there and a row its block does not have are `missing`, and each record `check` is given
-   * is the record (`invalid`, `missing`). Those out of the records the batch is applied again to
-   * are left out
+   * is the record (`invalid`, `missing`), unless its values were given up. Those out of the records
+   * the batch is applied again to are left out
    */
   #manyRecords(selection: unknown, check: (id: string) => void): string[] {
     if (!isSelection(selection)) throw new Skip('invalid');
@@ -1297,24 +1390,31 @@ class BatchRun {
     const add = (id: string) => {
       if (seen.has(id)) return;
       seen.add(id);
-      check(id);
+      if (!this.#isGivenUp(id)) check(id);
       if ((scope && !scope.has(id)) || (only && !hasId(only, id))) return;
       records.push(id);
     };
     for (const [name, list] of selection.rows ?? []) {
-      if (list.length === 0) continue;
-      const b = this.state.getBlock(name);
-      if (!b) throw new Skip('missing');
       for (const x of list) {
         const [first, count] = typeof x === 'number' ? [x, 1] : x;
-        for (let i = first; i < first + count; i++) {
-          if (i >= b.count) throw new Skip('missing');
-          add(recordId(b.writer, b.first + i));
-        }
+        for (let i = first; i < first + count; i++) add(this.#rowId(name, i));
       }
     }
     for (const id of selection.ids ?? []) add(id);
     return records;
+  }
+
+  /**
+   * The id of a row a selection names by its number in an attach: a block that is not there, and a
+   * row its block does not have, are `missing`, but for a row whose values were given up with its
+   * attach
+   */
+  #rowId(name: string, i: number): string {
+    const b = this.state.getBlock(name);
+    const run = b ? undefined : rowRunOf(this.state, name, i, 1);
+    if (run) return recordId(run.writer, run.first);
+    if (!b || i >= b.count) throw new Skip('missing');
+    return recordId(b.writer, b.first + i);
   }
 
   /**
@@ -1330,6 +1430,7 @@ class BatchRun {
     const records = this.#manyRecords(op.selection, (id) => this.#rec(id));
     let changed: 'none' | 'tombstoned' | 'applied' = 'none';
     for (const id of records) {
+      if (this.#isGivenUp(id)) continue;
       const { status } = this.#delete({ type: 'delete', id });
       if (status === 'applied') changed = 'applied';
       else if (status === 'tombstoned' && changed === 'none') changed = 'tombstoned';
@@ -1346,14 +1447,18 @@ class BatchRun {
    * record that is not a tombstone is `unchanged` for it. It is `applied` when it brought back one
    * record at least, and names in `lost` the tombstones whose condition did not hold; when it
    * brings back none, it is `conditionFailed` when the condition did not hold for a record, else
-   * `unchanged`
+   * `unchanged`. A record whose values were given up is a tombstone whose condition does not hold
    */
   #restoreMany(op: RestoreManyOperation): OperationResult {
     const records = this.#manyRecords(op.selection, (id) => this.#rec(id));
     const lost: string[] = [];
     let brought = false;
     for (const id of records) {
-      const r = this.state.getRecord(id) as DocumentRecord;
+      const r = this.state.getRecord(id);
+      if (!r) {
+        lost.push(id);
+        continue;
+      }
       if (!r.deleted) continue;
       const last = revisionOf(r, '$deleted');
       if (last.writer !== op.condition.revision.writer) {
@@ -1414,6 +1519,7 @@ class BatchRun {
     // The attach is named by the id of its first record (the protocol, section 7.2)
     const name = attachName(op);
     const old = this.state.getBlock(name);
+    if (!old && this.#isGivenUp(name)) throw new Alone('notLive');
     if (old) {
       // A name attached before: attached now, or a redo with the same members, which makes no id
       // and so may be written by any writer
@@ -1437,6 +1543,7 @@ class BatchRun {
       }
       if (op.first < 1) throw new Skip('invalid');
       if (attachOver(this.state, op.writer, op.first, op.count)) throw new Skip('exists');
+      if (this.state.givenUp?.ids.overlaps(op.writer, op.first, op.count)) throw new Skip('exists');
       // The records are asked for one by one only when the state does not tell there is none
       if (
         mayHoldRecords(this.state, op.writer, op.first, op.count) &&
@@ -1504,6 +1611,7 @@ class BatchRun {
     // The name of an attach is a record id of a writer, never an opaque id
     if (!isStr(op.attach) || !parseRecordId(op.attach)) throw new Skip('invalid');
     const b = this.state.getBlock(op.attach);
+    if (!b && this.#isGivenUp(op.attach)) return { status: 'unchanged' };
     if (!b) throw new Skip('missing');
     if (!b.attached) return { status: 'unchanged' };
     // Every row stays a record with what any writer wrote in it, and is no longer live

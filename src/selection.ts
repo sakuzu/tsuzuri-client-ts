@@ -7,9 +7,9 @@
  */
 
 import type { Selection } from './batch.js';
-import { recordId } from './ids.js';
+import { parseRecordId, recordId } from './ids.js';
 import type { RecordRun } from './record-sets.js';
-import { type RecordSet, setOf, setOfIds } from './record-sets.js';
+import { isSubset, type RecordSet, setOf, setOfIds } from './record-sets.js';
 import type { RulesState } from './store.js';
 
 function isNat(v: unknown): v is number {
@@ -52,6 +52,30 @@ export function isSelection(v: unknown): v is Selection {
 }
 
 /**
+ * The run of the ids of rows of an attach a selection names: undefined when the state does not have
+ * the attach, or the attach does not count one of them. When the state does not have it, the rows are
+ * the ids its name and their numbers make, there when an extension keeps every one of them as given
+ * up (the protocol, section 22)
+ */
+export function rowRunOf(
+  state: RulesState,
+  name: string,
+  first: number,
+  count: number,
+): RecordRun | undefined {
+  const b = state.getBlock(name);
+  if (b) {
+    if (first + count > b.count) return undefined;
+    return { writer: b.writer, first: b.first + first, count };
+  }
+  const ids = state.givenUp?.ids;
+  const p = ids && ids.groups.length > 0 ? parseRecordId(name) : null;
+  if (!ids || !p || !Number.isSafeInteger(p.number + first + count)) return undefined;
+  const run = { writer: p.writer, first: p.number + first, count };
+  return isSubset({ runs: [run], opaque: [] }, ids.all) ? run : undefined;
+}
+
+/**
  * The ids of the records of a well-formed selection, each once, in the order the selection names
  * them: `missing` when it names an attach the state does not have, or a row an attach does not count
  * (a record that is not there, the protocol, section 7.6)
@@ -65,13 +89,11 @@ export function selectionIds(state: RulesState, selection: Selection): string[] 
     out.push(id);
   };
   for (const [name, list] of selection.rows ?? []) {
-    if (list.length === 0) continue;
-    const b = state.getBlock(name);
-    if (!b) return 'missing';
     for (const x of list) {
       const [first, count] = typeof x === 'number' ? [x, 1] : x;
-      if (first + count > b.count) return 'missing';
-      for (let i = first; i < first + count; i++) add(recordId(b.writer, b.first + i));
+      const run = rowRunOf(state, name, first, count);
+      if (!run) return 'missing';
+      for (let i = 0; i < count; i++) add(recordId(run.writer, run.first + i));
     }
   }
   for (const id of selection.ids ?? []) add(id);
@@ -86,13 +108,11 @@ export function selectionIds(state: RulesState, selection: Selection): string[] 
 export function selectionSet(state: RulesState, selection: Selection): RecordSet | 'missing' {
   const runs: RecordRun[] = [];
   for (const [name, list] of selection.rows ?? []) {
-    if (list.length === 0) continue;
-    const b = state.getBlock(name);
-    if (!b) return 'missing';
     for (const x of list) {
       const [first, count] = typeof x === 'number' ? [x, 1] : x;
-      if (first + count > b.count) return 'missing';
-      runs.push({ writer: b.writer, first: b.first + first, count });
+      const run = rowRunOf(state, name, first, count);
+      if (!run) return 'missing';
+      runs.push(run);
     }
   }
   const ids = setOfIds(selection.ids ?? []);

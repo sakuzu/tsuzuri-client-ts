@@ -100,6 +100,11 @@ console.log(state.getRecord(id)?.fields.get('votes')); // 2
 - 書き込みが図形に入れる点 (`points`)
 - `replace` が入れる物 (`replace`)
 - バッチを適用し直すレコード (`only`) と、検査が通らない時にその操作だけを飛ばすか (`skipAlone`)
+- バッチを丸ごと飛ばすかと、その理由 (`skipsWhole`)
+
+バッチの中でただ 1 つの操作は、コンテキストの `giveUp` で、生きていないレコードの値を捨てる事もできます。
+拡張がそこに渡した物 (少なくとも id) を、状態が `givenUp` に持ちます。その id へのプロトコルの操作の結果は、
+生きていないレコードへの操作と同じになります。
 
 規則を組み立てる部品も、この入口にあります。別の状態に重ねる状態 (`OverlayRulesState`)、前の値を記録する状態
 (`RecordingState`)、レコードの集合 (`RecordSet`、`union`、`subtract` など) です。
@@ -119,7 +124,8 @@ console.log(state.getRecord(id)?.fields.get('votes')); // 2
   製品に渡し、製品が `write` に返します
 - `useStepNaming` は、拡張が 1 つの操作でステップを名指して取り消す方法を、履歴に渡します
 - 書いたバッチに印を付ける拡張は、`ExtensionMarks` の declaration merging で `WriteMark` に印を足します。操作の
-  結果は、`ExtensionStatuses` の declaration merging で `OperationStatus` に足します
+  結果は、`ExtensionStatuses` の declaration merging で `OperationStatus` に足します。バッチを丸ごと飛ばす
+  理由は、同じように `ExtensionReasons` に足します
 
 ## 自分のメッセージを使う
 

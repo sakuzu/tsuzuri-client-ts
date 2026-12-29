@@ -304,16 +304,25 @@ export function putSharedBlock(
  * Checks the rows of a snapshot once all its blocks and those of its shared rows were put in a
  * state ({@link putSnapshotBlock}, {@link putSharedBlock}): every row of each attach `sharedRows`
  * names is there once, shared, in a block of the snapshot, or in `inlineRecords` or
- * `inlineBulkRecords`. A snapshot that shares no row is not checked. A product calls it before it
- * gives up the document it shows, so that one with rows missing is never shown as if it were whole
+ * `inlineBulkRecords`, or its id is among those an extension keeps of the records whose values it
+ * gave up (`givenUp` of the state, the protocol, section 22), and no row the blocks hold is among
+ * those. A product calls it before it gives up the document it shows, so that one with rows missing
+ * is never shown as if it were whole
  *
  * @param state - The very state the blocks were put in
  * @throws TsuzuriError (`invalidSummary`) when a row is missing or there twice
  */
 export function checkSharedRows(state: RulesState, snapshot: Snapshot): void {
+  const ids = state.givenUp?.ids;
+  if (ids && ids.groups.length > 0) {
+    for (const { writer, first, count } of idsOf(state, snapshot)) {
+      if (!ids.overlaps(writer, first, count)) continue;
+      throw new TsuzuriError('invalidSummary', `a row of ${writer} from ${first} was given up`);
+    }
+  }
   if (snapshot.sharedRows.length === 0) return;
   const attaches = [...sharedOf(snapshot).values()].flat().map(({ attach }) => attach);
-  checkEachRowOnce(attaches, idsOf(state, snapshot));
+  checkEachRowOnce(attaches, [...idsOf(state, snapshot), ...(ids?.all.runs ?? [])]);
 }
 
 /** The ids of the rows of a snapshot put in a state, and of the records of its manifest */

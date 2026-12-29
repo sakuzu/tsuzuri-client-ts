@@ -797,6 +797,16 @@ export class Replica {
     return this.#waiting.map((w) => w.batch);
   }
 
+  /**
+   * The serial the sequencer accepted a waiting batch at, before the confirmed state reached it
+   * (undefined for one it has not accepted, and one that does not wait)
+   */
+  acceptedSerialOf(writer: string, batchNumber: number): number | undefined {
+    return this.#waiting.find(
+      ({ batch }) => batch.batchNumber === batchNumber && batch.writer === writer,
+    )?.accepted;
+  }
+
   #env(extra?: Partial<ApplyEnvironment>): ApplyEnvironment {
     return { schema: this.schema, blocks: this.#blocks, snapshots: this.#snapshots, ...extra };
   }
@@ -1239,6 +1249,13 @@ export class Replica {
         ]);
       }
       const again = this.#rules ? null : this.#showAgain(new Set(), new Set());
+      if (this.#rules) this.#showWaiting();
+      return { applied, own: false, batch: b, ...(again && { reshown: again }), ...takenOf(b) };
+    }
+    if (applied.gaveUp) {
+      // What the waiting batches name may be given up, and be answered otherwise from now on
+      const again =
+        this.#rules || this.#waiting.length === 0 ? null : this.#showAgain(new Set(), new Set());
       if (this.#rules) this.#showWaiting();
       return { applied, own: false, batch: b, ...(again && { reshown: again }), ...takenOf(b) };
     }

@@ -15,8 +15,11 @@ import type { AttachOperation, Operation, SequencedBatch } from '../src/batch.js
 import type { BlockRow } from '../src/block-rows.js';
 import { blockRowFields } from '../src/block-rows.js';
 import { TsuzuriError } from '../src/errors.js';
+import { GivenUpIds } from '../src/given-up.js';
+import { setOfIds } from '../src/record-sets.js';
 import { Replica } from '../src/replica.js';
 import { checkSchema, type Schema } from '../src/schema.js';
+import type { SharedRows } from '../src/shared-rows.js';
 import {
   checkSharedRows,
   openSnapshot,
@@ -454,6 +457,31 @@ describe('the shared rows of a snapshot', () => {
     checkSharedRows(state, snapshot);
     putSharedBlock(state, LARGEST, snapshot, 'blk', pages);
     expect(await refusal(() => checkSharedRows(state, snapshot))).toEqual(refused);
+  });
+
+  it('takes a row an extension gave up as one that is there, and refuses one it did not', async () => {
+    const q = new Seq();
+    q.add(S, 0, [layer(L1, 'V')]);
+    q.add(A, 1, [attachOf('blk', 1, 5)]);
+    q.add(B, 2, [{ type: 'delete', id: rid(A, 2) }]);
+    const { parts } = documentOf({ blk: rowsOf(5) }, q.batches);
+    const groups = parts.extra.sharedRows as readonly SharedRows[];
+    const sharedRows = groups.filter((g) => !g.deleted) as unknown as Value;
+    const extra = { ...parts.extra, sharedRows };
+    const { manifest, files } = await snapshotFiles(LARGEST, { ...parts, extra });
+    const snapshot = await readSnapshot(manifest);
+    const refused = ['invalidSummary', undefined];
+    const checked = async (ids?: string[]) => {
+      const state = snapshotState(snapshot, LARGEST);
+      if (ids) state.givenUp = { ids: GivenUpIds.NONE.put(4, setOfIds(ids)) };
+      return refusal(() => openInto(state, snapshot, LARGEST, files));
+    };
+    expect(groups).toHaveLength(2);
+    expect(await checked()).toEqual(refused);
+    expect(await checked([rid(A, 2), 'some-id'])).toBeNull();
+    // A row that is there too, or a record of the manifest
+    expect(await checked([rid(A, 2), rid(A, 3)])).toEqual(refused);
+    expect(await checked([rid(A, 2), L1])).toEqual(refused);
   });
 
   it('puts the rows in a state that holds no attach, as the attaches of the snapshot are', async () => {
