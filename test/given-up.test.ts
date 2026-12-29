@@ -171,7 +171,7 @@ describe('the ids of what was given up', () => {
       [B, 14_999, 100, true],
       [B, 29_999, 1, true],
       [B, 30_000, 9, false],
-      [B, 1, 0, false],
+      [B, 2, 0, false],
       [A, 1, 99_999, false],
       [C, 1, 99_999, false],
     ];

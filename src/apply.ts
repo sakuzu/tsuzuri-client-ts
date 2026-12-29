@@ -234,8 +234,8 @@ export interface Applied {
    * The records whose values an operation of an extension gave up (the protocol, section 22), and
    * the attaches it gave up with them, by their names: the state holds none of them any more. None
    * of them was live, and they are not in {@link touched} nor in {@link blocks} (undefined when no
-   * operation gave up any; one that found none to give up tells none here, the ids kept having
-   * changed maybe)
+   * operation called `giveUp`, and with none of either when one did and found none: the ids an
+   * extension keeps may have changed)
    */
   readonly gaveUp?: {
     /** The records */
