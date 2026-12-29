@@ -105,9 +105,11 @@ export function protocolRules(
         again();
         return true;
       },
-      follow() {
+      follow(_b, applied) {
         count('follow');
         if (!follows) return false;
+        // As rules that read what the batch changed do: nothing is made again for one of nothing
+        if (applied.touched.size + applied.blocks.size === 0 && !applied.rows) return true;
         again();
         return true;
       },

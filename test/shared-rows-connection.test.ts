@@ -14,7 +14,9 @@ import type { BlockStore } from '../src/block-gate.js';
 import { blockRowFields } from '../src/block-rows.js';
 import type { ErrorSource } from '../src/connection.js';
 import type { DocumentOpening } from '../src/document-opening.js';
+import { GivenUpIds } from '../src/given-up.js';
 import { writeImportBlocks } from '../src/import-blocks.js';
+import { setOfIds } from '../src/record-sets.js';
 import { Replica } from '../src/replica.js';
 import { RowBlockReader } from '../src/row-block-reader.js';
 import {
@@ -197,6 +199,39 @@ describe('a connection that opens from a snapshot that shares rows', () => {
     await settle(server, a, b);
     expect(b.replica.confirmed.getRecord(rid(A, 12))?.fields.get('p.n')).toBe(13);
     expect(digestOf(b.replica.confirmed)).toBe(digestOf(a.replica.confirmed));
+  });
+
+  it('opens one whose row an extension gave up, which its replica tells', async () => {
+    const gone = rid(A, 10);
+    const { server, a, client, two } = await setup((parts) => ({
+      ...parts,
+      extra: {
+        ...parts.extra,
+        sharedRows: (parts.extra.sharedRows as { attach: string }[]).map((g) =>
+          g.attach === rid(A, 9)
+            ? {
+                ...g,
+                rows: [
+                  [0, 1],
+                  [2, 2],
+                ],
+              }
+            : g,
+        ),
+      },
+    }));
+    class KeepingReplica extends Replica {
+      override givenUpOf() {
+        return { ids: GivenUpIds.NONE.put(1, setOfIds([gone])) };
+      }
+    }
+    const b = client(B, {
+      replica: new KeepingReplica({ schema: DRAWING, writer: B }),
+    });
+    await settle(server, a, b);
+    expect(b.replica.confirmed.getBlock(rid(A, 9))?.block).toBe(two);
+    expect(b.replica.confirmed.getRecord(gone)).toBeUndefined();
+    expect(b.replica.confirmed.getRecord(rid(A, 11))?.fields.get('p.n')).toBe(12);
   });
 
   it('gives the shared blocks as rows, or as files it does not read', async () => {

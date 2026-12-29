@@ -342,7 +342,6 @@ const RULES = [
   'StepTags',
   'StepWriteResult',
   'subtract',
-  'takeRecordsOf',
   'TargetKey',
   'union',
   'useReplicaRules',

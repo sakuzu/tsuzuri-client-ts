@@ -9,6 +9,7 @@
 
 import type { Cache, Page } from '@sakuzu/tabane';
 
+import type { GivenUp } from './given-up.js';
 import type { Schema } from './schema.js';
 import {
   checkSharedRows,
@@ -109,9 +110,16 @@ export interface DocumentOpening {
 /**
  * The opening of a document into a state in memory: what a connection does when the product gives
  * none
+ *
+ * @param givenUp - What the snapshot holds of the records whose values an extension gave up
  */
-export function memoryOpening(snapshot: Snapshot | null, schema: Schema): DocumentOpening {
+export function memoryOpening(
+  snapshot: Snapshot | null,
+  schema: Schema,
+  givenUp?: GivenUp,
+): DocumentOpening {
   const state = snapshot ? snapshotState(snapshot, schema) : new MemoryRulesState(schema);
+  if (givenUp) state.givenUp = givenUp;
   return {
     putBlock: (block, rowBlocks) => putSnapshotBlock(state, schema, block, rowBlocks),
     ...(snapshot && {

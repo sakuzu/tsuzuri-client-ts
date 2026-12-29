@@ -1359,7 +1359,11 @@ export class Connection {
       () =>
         this.#options.openDocument
           ? this.#options.openDocument(snapshot)
-          : memoryOpening(snapshot, this.#replica.schema),
+          : memoryOpening(
+              snapshot,
+              this.#replica.schema,
+              snapshot ? this.#replica.givenUpOf(snapshot) : undefined,
+            ),
       (snapshot?.sharedRows.length ?? 0) > 0,
     );
     return this.#goesOn(opening, begun, session);
@@ -1390,10 +1394,10 @@ export class Connection {
       for (const [serial, due] of [...this.#due]) {
         if (serial <= state.serial && 'batch' in due) this.#due.delete(serial);
       }
-      const waited = this.#replica.waiting.map((batch) => ({
-        batch,
-        serial: this.#replica.acceptedSerialOf(batch.writer, batch.batchNumber) ?? state.serial,
-      }));
+      const waited = this.#replica.waiting.flatMap((batch) => {
+        const serial = this.#replica.acceptedSerialOf(batch.writer, batch.batchNumber);
+        return serial === undefined ? [] : [{ batch, serial }];
+      });
       this.#replica.resetFromSnapshot(state, snapshot);
       // The batches kept as accepted that the snapshot holds left as it opened
       const waits = new Set(this.#replica.waiting.map(keyOf));

@@ -212,11 +212,6 @@ export interface RulesState {
    * values later. The records are among those the state holds
    */
   takeRecords?(records: RecordSet): void;
-  /**
-   * The records that are not live, tombstones and those under one or of a detached attach among them
-   * (optional; every record is looked at without it, {@link hiddenRecords})
-   */
-  listHiddenRecords?(): RecordSet;
   /** The ids of the records placed under `parent` (null for the root), in any order */
   listChildIds(parent: string | null): Iterable<string>;
   /**
@@ -1864,7 +1859,6 @@ export class RecordingState implements RulesState {
     count: number,
   ) => BlockState | undefined;
   readonly canHoldRecords?: (writer: string, first: number, count: number) => boolean;
-  readonly listHiddenRecords?: () => RecordSet;
 
   constructor(
     /** The state it writes to */
@@ -1888,8 +1882,6 @@ export class RecordingState implements RulesState {
     if (over) this.getOverlappingAttach = over;
     const may = t.canHoldRecords?.bind(t);
     if (may) this.canHoldRecords = may;
-    const hidden = t.listHiddenRecords?.bind(t);
-    if (hidden) this.listHiddenRecords = hidden;
     this.before = new PreviousRecords(this);
   }
 
@@ -1999,11 +1991,10 @@ export function isLive(state: RulesState, id: string): boolean {
 }
 
 /**
- * The records of a state that are not live ({@link isLive}), read as the state tells them, or
- * looked at one by one
+ * The records of a state that are not live ({@link isLive}): tombstones, and those under one or of a
+ * detached attach
  */
 export function hiddenRecords(state: RulesState): RecordSet {
-  if (state.listHiddenRecords) return state.listHiddenRecords();
   // Whether what is under a record is live, for the records something is under
   const live = new Map<string, boolean>();
   const hidden: string[] = [];

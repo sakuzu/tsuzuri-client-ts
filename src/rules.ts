@@ -75,7 +75,6 @@ export {
   mayHoldRecords,
   OverlayRulesState,
   RecordingState,
-  takeRecordsOf,
 } from './store.js';
 export { readStoreFile } from './store-files.js';
 export { cloneText } from './text.js';

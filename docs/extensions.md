@@ -141,7 +141,8 @@ A `Connection` passes on what the protocol leaves to extensions:
   and keeps the batches after it. `stall` and `subscribeStall` tell it, and `applyDue` goes on
 - `resetFrom` opens the document again from a snapshot your extension names
 - `Replica.checkSnapshot` and `Replica.resetFromSnapshot` may be overridden, to read what your
-  extension adds to a snapshot
+  extension adds to a snapshot. One that keeps the ids of records it gave up overrides
+  `Replica.givenUpOf` too, which the state a connection makes in memory is given
 
 `readStoreFile` of the entry for extensions reads a file of the store of blocks that is not a block
 of rows.

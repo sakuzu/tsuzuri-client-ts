@@ -170,6 +170,24 @@ export function holdsRun(s: RecordSet, run: RecordRun): boolean {
   return r !== undefined && r.first + r.count >= run.first + run.count;
 }
 
+/** Whether a set holds a record of a run */
+export function overlapsRun(s: RecordSet, run: RecordRun): boolean {
+  // The first run that ends after the start of this one
+  let lo = 0;
+  let hi = s.runs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const r = s.runs[mid] as RecordRun;
+    const before = r.writer === run.writer ? r.first + r.count <= run.first : r.writer < run.writer;
+    if (before) lo = mid + 1;
+    else hi = mid;
+  }
+  const r = s.runs[lo];
+  return (
+    run.count > 0 && r !== undefined && r.writer === run.writer && r.first < run.first + run.count
+  );
+}
+
 /** The record ids of a set: every record, one by one (for a few records, or none of the rows) */
 export function idsOf(s: RecordSet): string[] {
   const out: string[] = [];

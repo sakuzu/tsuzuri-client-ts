@@ -33,7 +33,8 @@ It implements Tsuzuri 1.1.0, whose rules are those of 1.0.0. It adds:
   give up the values of records that are not live and keep their ids (`OperationContext.giveUp`,
   `GivenUpIds`, `RulesState.givenUp`), and the operations of the protocol on such a record are
   answered as on one that is not live. An extension may also skip a batch whole for a reason of its
-  own (`BatchRules.skipsWhole`, `ExtensionReasons`)
+  own (`BatchRules.skipsWhole`, `ExtensionReasons`). `Replica.givenUpOf` tells a connection the ids
+  a snapshot keeps
 - The example of a server takes the schema of a product, and what to write first into a new document,
   from a file (`DOCUMENT_FILE`)
 

@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import type { Applied } from '../src/apply.js';
 import type { Operation, Selection, SequencedBatch } from '../src/batch.js';
 import { GivenUpIds } from '../src/given-up.js';
-import { rowIdsOf } from '../src/ids.js';
+import { elementId, rowIdsOf } from '../src/ids.js';
 import { Replica, type ReplicaOptions } from '../src/replica.js';
 import {
   type AddedOperation,
@@ -24,6 +24,7 @@ import {
   OverlayRulesState,
   RecordingState,
   type RecordSet,
+  rowRunOf,
   setOf,
   setOfIds,
   useReplicaRules,
@@ -147,6 +148,49 @@ describe('the ids of what was given up', () => {
     expect(two.delete(run(20, 5))).toBe(two);
     expect(two.put(9, EMPTY_SET)).toBe(two);
   });
+
+  it('are found among many runs without reading each of them', () => {
+    let read = 0;
+    const { runs } = setOf(
+      Array.from({ length: 10_000 }, (_, i) => ({ writer: B, first: 3 * i + 1, count: 2 })),
+    );
+    const counted = new Proxy(runs, {
+      get(list, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) read++;
+        return Reflect.get(list, key, receiver);
+      },
+    });
+    const ids = new GivenUpIds([{ serial: 5, records: { runs: counted, opaque: [] } }]);
+    const state = new MemoryRulesState();
+    state.givenUp = { ids };
+    const overlaps: [string, number, number, boolean][] = [
+      [B, 1, 1, true],
+      [B, 3, 1, false],
+      [B, 3, 2, true],
+      [B, 15_000, 1, false],
+      [B, 14_999, 100, true],
+      [B, 29_999, 1, true],
+      [B, 30_000, 9, false],
+      [B, 1, 0, false],
+      [A, 1, 99_999, false],
+      [C, 1, 99_999, false],
+    ];
+    for (const [writer, first, count, found] of overlaps) {
+      expect([writer, first, count, ids.overlaps(writer, first, count)]).toEqual([
+        writer,
+        first,
+        count,
+        found,
+      ]);
+    }
+    // The rows of an attach given up, whose name is the first of the run of 13,000 and 13,001
+    const name = rid(B, 13_000);
+    expect(rowRunOf(state, name, 0, 2)).toEqual({ writer: B, first: 13_000, count: 2 });
+    expect(rowRunOf(state, name, 1, 1)).toEqual({ writer: B, first: 13_001, count: 1 });
+    expect(rowRunOf(state, name, 1, 2)).toBeUndefined();
+    expect(rowRunOf(state, name, 2, 1)).toBeUndefined();
+    expect(read).toBeLessThan(20 * (overlaps.length + 4));
+  });
 });
 
 describe('records given up', () => {
@@ -177,6 +221,19 @@ describe('records given up', () => {
     expect(summarize(state)).toEqual(summarize(swept().state));
     over.clear();
     expect(over.givenUp).toBeUndefined();
+  });
+
+  it('are taken away at once by a state that can', () => {
+    const taken: RecordSet[] = [];
+    class TakingState extends MemoryRulesState {
+      takeRecords(records: RecordSet): void {
+        taken.push(records);
+        for (const id of idsOf(records)) this.putRecord(id, undefined);
+      }
+    }
+    const { state, applied } = swept(new TakingState());
+    expect(taken).toEqual([applied.gaveUp?.records]);
+    expect(summarize(state)).toEqual(summarize(swept().state));
   });
 
   it('are kept by a recording state as they were before, once', () => {
@@ -236,6 +293,17 @@ describe('an operation on a record given up', () => {
       'tombstoned',
     ],
     ['partDelete', { type: 'partDelete', id: GONE, field: 'geometry', part: 'x' }, 'tombstoned'],
+    [
+      'textInsert',
+      {
+        type: 'textInsert',
+        id: GONE,
+        field: 'name',
+        character: elementId(B, 3, 0),
+        text: 'x',
+      },
+      'tombstoned',
+    ],
     ['delete', { type: 'delete', id: GONE }, 'unchanged'],
     ['restore', { type: 'restore', id: GONE, condition: { revision } }, 'conditionFailed'],
     ['place', { type: 'place', id: GONE, parent: L1, key: 'X' }, 'notLive'],
@@ -274,6 +342,25 @@ describe('an operation on a record given up', () => {
       condition: { revision: { writer: B, batchNumber: 3 } },
     } as unknown as Operation);
     expect(r.applied.operations[1]).toEqual({ status: 'applied', lost: [GONE] });
+  });
+
+  it('a textRestore names no character it lost', () => {
+    const r = answer({
+      type: 'textRestore',
+      id: GONE,
+      field: 'name',
+      characters: [elementId(B, 1, 0)],
+      condition: { revision },
+    });
+    expect(r.applied.operations).toEqual([{ status: 'tombstoned', lost: [] }]);
+  });
+
+  it('a setMany of those only is answered before the rules of an extension look at it', () => {
+    const { seq, state } = swept();
+    const rules: BatchRules = { ...RULES, afterChecks: () => 'conditionFailed' };
+    const b = seq.add(B, 7, [many({ ids: [GONE] }), many({ ids: [GONE, LIVE] })]);
+    const r = applyBatchWithRules(state, b, ENV, rules);
+    expect(r.operations.map((o) => o.status)).toEqual(['tombstoned', 'conditionFailed']);
   });
 
   it('a create of its id, and an attach of a row of its id, skip the batch whole', () => {

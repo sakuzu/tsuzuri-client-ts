@@ -15,6 +15,7 @@ import {
   hasId,
   intersect,
   isEmptySet,
+  overlapsRun,
   type RecordSet,
   subtract,
   union,
@@ -65,8 +66,7 @@ export class GivenUpIds {
 
   /** Whether an id of a run of numbers of a writer is kept */
   overlaps(writer: string, first: number, count: number): boolean {
-    if (this.groups.length === 0 || count <= 0) return false;
-    return !isEmptySet(intersect({ runs: [{ writer, first, count }], opaque: [] }, this.all));
+    return this.groups.length > 0 && overlapsRun(this.all, { writer, first, count });
   }
 
   /** These with some ids at a serial, in place of the serial each was at */

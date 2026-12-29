@@ -9,7 +9,7 @@
 import type { Selection } from './batch.js';
 import { parseRecordId, recordId } from './ids.js';
 import type { RecordRun } from './record-sets.js';
-import { isSubset, type RecordSet, setOf, setOfIds } from './record-sets.js';
+import { holdsRun, type RecordSet, setOf, setOfIds } from './record-sets.js';
 import type { RulesState } from './store.js';
 
 function isNat(v: unknown): v is number {
@@ -72,7 +72,7 @@ export function rowRunOf(
   const p = ids && ids.groups.length > 0 ? parseRecordId(name) : null;
   if (!ids || !p || !Number.isSafeInteger(p.number + first + count)) return undefined;
   const run = { writer: p.writer, first: p.number + first, count };
-  return isSubset({ runs: [run], opaque: [] }, ids.all) ? run : undefined;
+  return holdsRun(ids.all, run) ? run : undefined;
 }
 
 /**

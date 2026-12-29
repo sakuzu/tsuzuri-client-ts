@@ -41,6 +41,7 @@ import {
 } from './batch.js';
 import { splitByBytes } from './batch-bytes.js';
 import { TsuzuriError } from './errors.js';
+import type { GivenUp } from './given-up.js';
 import {
   FIXED_WRITER,
   isServerWriter,
@@ -1254,10 +1255,8 @@ export class Replica {
     }
     if (applied.gaveUp) {
       // What the waiting batches name may be given up, and be answered otherwise from now on
-      const again =
-        this.#rules || this.#waiting.length === 0 ? null : this.#showAgain(new Set(), new Set());
-      if (this.#rules) this.#showWaiting();
-      return { applied, own: false, batch: b, ...(again && { reshown: again }), ...takenOf(b) };
+      this.#showWaiting();
+      return { applied, own: false, batch: b, ...takenOf(b) };
     }
     if (this.#rules) {
       // The waiting batches the records it changed reach are applied again, and those only
@@ -1407,6 +1406,15 @@ export class Replica {
    */
   checkSnapshot(snapshot: Snapshot): void {
     checkSharedKinds(this.schema, sharedAttachesOf(snapshot));
+  }
+
+  /**
+   * What a snapshot {@link checkSnapshot} read holds of the records whose values an extension gave up
+   * (the protocol, section 22), which the state a connection opens in memory holds before its blocks
+   * are put: a row an import shares may be among them. The replica of the protocol knows of none
+   */
+  givenUpOf(_snapshot: Snapshot): GivenUp | undefined {
+    return undefined;
   }
 
   /**

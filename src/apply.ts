@@ -233,8 +233,9 @@ export interface Applied {
   /**
    * The records whose values an operation of an extension gave up (the protocol, section 22), and
    * the attaches it gave up with them, by their names: the state holds none of them any more. None
-   * of them was live, and they are not in {@link touched} nor in {@link blocks} (undefined when it
-   * gave up none)
+   * of them was live, and they are not in {@link touched} nor in {@link blocks} (undefined when no
+   * operation gave up any; one that found none to give up tells none here, the ids kept having
+   * changed maybe)
    */
   readonly gaveUp?: {
     /** The records */
@@ -434,15 +435,14 @@ class OnGivenUp {}
 
 /**
  * The status of an operation on a record whose values an extension gave up: there is no tombstone
- * to keep a value in, no revision of a delete for a condition to hold, and nothing to delete
+ * to keep a value in, no revision of a delete for a condition to hold, and nothing to delete. A
+ * `deleteMany` and a `restoreMany` pass over the record, and answer for all of theirs
  */
 function statusOnGivenUp(type: string): OperationStatus {
   switch (type) {
     case 'delete':
-    case 'deleteMany':
       return 'unchanged';
     case 'restore':
-    case 'restoreMany':
       return 'conditionFailed';
     case 'place':
       return 'notLive';
@@ -833,7 +833,7 @@ class BatchRun {
   #head(id: unknown): RecordHead {
     if (!isStr(id)) throw new Skip('invalid');
     const h = this.state.getRecordHead(id);
-    if (!h) throw this.#isGivenUp(id) ? new OnGivenUp() : new Skip('missing');
+    if (!h) throw new Skip('missing');
     return h;
   }
 

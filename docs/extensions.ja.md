@@ -137,6 +137,7 @@ console.log(state.getRecord(id)?.fields.get('votes')); // 2
   `stall` と `subscribeStall` で分かり、`applyDue` で続けます
 - `resetFrom` は、拡張が名指したスナップショットからドキュメントを開き直します
 - `Replica.checkSnapshot` と `Replica.resetFromSnapshot` を上書きすると、拡張がスナップショットに足した物を
-  読めます
+  読めます。値を手放した記録の id を持っておく拡張は、`Replica.givenUpOf` も上書きします。接続がメモリーに
+  作る状態に、その id が入ります
 
 この入口の `readStoreFile` は、ブロックのストアにある、行のブロックではないファイルを読みます。
