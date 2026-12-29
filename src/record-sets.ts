@@ -106,6 +106,16 @@ export function union(a: RecordSet, b: RecordSet): RecordSet {
   return setOf([...a.runs, ...b.runs], [...a.opaque, ...b.opaque]);
 }
 
+/** The records in any of some sets, however many: each is read once */
+export function unionOf(sets: readonly RecordSet[]): RecordSet {
+  const some = sets.filter((s) => !isEmptySet(s));
+  if (some.length < 2) return some[0] ?? EMPTY_SET;
+  return setOf(
+    some.flatMap((s) => s.runs),
+    some.flatMap((s) => s.opaque),
+  );
+}
+
 /** The records of `a` that are not in `b` */
 export function subtract(a: RecordSet, b: RecordSet): RecordSet {
   if (isEmptySet(a) || isEmptySet(b)) return a;

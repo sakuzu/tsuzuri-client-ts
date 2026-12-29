@@ -19,6 +19,7 @@ import {
   type RecordSet,
   subtract,
   union,
+  unionOf,
 } from './record-sets.js';
 
 /** The ids kept at a serial */
@@ -49,7 +50,7 @@ export class GivenUpIds {
 
   /** Every id */
   get all(): RecordSet {
-    this.#all ??= this.groups.reduce((all, g) => union(all, g.records), EMPTY_SET);
+    this.#all ??= unionOf(this.groups.map((g) => g.records));
     return this.#all;
   }
 
@@ -90,9 +91,7 @@ export class GivenUpIds {
 
   /** These without the ids of a serial or of those before it, but for some that stay */
   deleteUpTo(serial: number, stay: RecordSet = EMPTY_SET): GivenUpIds {
-    const old = this.groups
-      .filter((g) => g.serial <= serial)
-      .reduce((all, g) => union(all, g.records), EMPTY_SET);
+    const old = unionOf(this.groups.filter((g) => g.serial <= serial).map((g) => g.records));
     return this.delete(subtract(old, stay));
   }
 }
