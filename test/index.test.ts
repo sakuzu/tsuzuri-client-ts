@@ -289,6 +289,7 @@ const RULES = [
   'BatchRules',
   'cloneShape',
   'cloneText',
+  'compareUtf8',
   'deletedAncestor',
   'EMPTY_SET',
   'hasId',

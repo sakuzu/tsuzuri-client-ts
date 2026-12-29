@@ -79,3 +79,4 @@ export {
 } from './store.js';
 export { readStoreFile } from './store-files.js';
 export { cloneText } from './text.js';
+export { compareUtf8 } from './util.js';
