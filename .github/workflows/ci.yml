@@ -26,7 +26,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: sakuzu/tsuzuri
-          ref: v1.0.0
+          # The tests read vectors added after v1.0.0: the tag v1.1.0 takes its place once it exists
+          ref: bc09fc4c5a7d756ec78d21fedcb5d8fe1aaa2453
           path: tsuzuri
       # The test vectors of Tabane, which some tests read
       - uses: actions/checkout@v7
