@@ -277,22 +277,6 @@ export interface ApplyEnvironment {
   readonly ahead?: boolean;
 }
 
-/** What a replace puts back, as the rules of an extension decide it */
-export interface Replacement {
-  /** The records, by id */
-  readonly records: ReadonlyMap<string, DocumentRecord>;
-  /** The blocks, by name (undefined to take one away) */
-  readonly blocks: ReadonlyMap<string, BlockState | undefined>;
-}
-
-/** What the rules of an extension decide of a `replace` */
-export interface ReplaceRules {
-  /** What it puts back in place of its snapshot (undefined: what the protocol says) */
-  instead(index: number): Replacement | undefined;
-  /** Told what it put as the protocol says: the records and blocks `state` holds of the batch */
-  after(index: number, state: OverlayRulesState): void;
-}
-
 /** What the rules give an operation an extension adds */
 export interface OperationContext {
   /** The state with what the batch wrote before the operation (to read only) */
@@ -387,8 +371,6 @@ export interface BatchRules {
   points?(index: number, id: string, field: string, axes: Value | undefined, points: Value): Value;
   /** Told that a `setMany` wrote one record of its selection the value it held (`unchanged`) */
   unchanged?(index: number, id: string): void;
-  /** What a `replace` puts */
-  readonly replace?: ReplaceRules;
   /**
    * A check that fails skips the operation alone, with its reason as the status, and the batch
    * goes on (a batch applied again as an earlier applying of it decided)
@@ -1067,7 +1049,7 @@ class BatchRun {
       case 'restoreMany':
         return this.#restoreMany(op);
       case 'replace':
-        return this.#replace(op.snapshot, index);
+        return this.#replace(op.snapshot);
       case 'migrate':
         return this.#migrate(op);
       default:
@@ -1989,16 +1971,9 @@ class BatchRun {
 
   // === Replace ===
 
-  #replace(name: unknown, index: number): OperationResult {
+  #replace(name: unknown): OperationResult {
     if (!isStr(name)) throw new Skip('invalid');
     if (!isServerWriter(this.b.writer)) throw new Skip('invalid');
-    const instead = this.#rules?.replace?.instead(index);
-    if (instead) {
-      // The rules of an extension give what the replace puts back
-      for (const [id, r] of instead.records) this.#put(id, r);
-      for (const [n, b] of instead.blocks) this.#setBlock(n, b);
-      return { status: 'applied' };
-    }
     const snap = this.env.snapshots?.getSnapshot(name);
     if (!snap) throw environment(`the snapshot ${name} cannot be read`);
     const next = loadSummary(snap, this.env.schema);
@@ -2042,7 +2017,6 @@ class BatchRun {
       b.revision = this.#me;
       this.#setBlock(name, b);
     }
-    this.#rules?.replace?.after(index, this.state);
     return { status: 'applied' };
   }
 

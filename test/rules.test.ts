@@ -31,7 +31,6 @@ import {
   rec,
   rid,
   ruleVectorFiles,
-  S,
   Seq,
   square,
   vectorSchema,
@@ -47,7 +46,6 @@ const NEUTRAL: BatchRules = {
   writes: () => true,
   points: (_i, _id, _f, _axes, points) => points,
   unchanged: () => {},
-  replace: { instead: () => undefined, after: () => {} },
   skipAlone: false,
 };
 
@@ -346,37 +344,5 @@ describe('the steps of an operation an extension decides', () => {
     const r = run(seq.batches, (b) => (b.serial === 3 ? { skipAlone: true } : undefined));
     expect(r.applied[2]?.operations).toEqual([{ status: 'invalid' }, { status: 'applied' }]);
     expect(rec(r.summary, X).fields.name).toBe('y');
-  });
-
-  it('give what a replace puts back, and are told what it put', () => {
-    const { seq, X } = setup();
-    const at = new MemoryRulesState();
-    run(seq.batches, () => undefined, at);
-    const v1 = summarize(at);
-    seq.add(B, 2, [{ type: 'set', id: X, field: 'name', value: 'changed' }]);
-    const r = seq.add(S, 3, [{ type: 'replace', snapshot: 'v1' }]);
-    const env = { schema: DRAWING, snapshots: { getSnapshot: () => v1 } };
-    const told: number[] = [];
-    const a = new MemoryRulesState();
-    for (const b of seq.batches.slice(0, 3)) applyBatch(a, b, env);
-    const applied = applyBatchWithRules(a, r, env, {
-      replace: { instead: () => undefined, after: (i) => told.push(i) },
-    });
-    expect(applied.operations).toEqual([{ status: 'applied' }]);
-    expect(told).toEqual([0]);
-    expect(rec(summarize(a), X).fields.name).toBe('x');
-    // What the extension puts back takes the place of the snapshot
-    const other = new MemoryRulesState();
-    for (const b of seq.batches.slice(0, 3)) applyBatch(other, b, env);
-    const kept = a.getRecord(X) as NonNullable<ReturnType<MemoryRulesState['getRecord']>>;
-    applyBatchWithRules(other, r, env, {
-      replace: {
-        instead: () => ({ records: new Map([[X, kept]]), blocks: new Map() }),
-        after: () => {
-          throw new Error('not told when the extension gives what is put back');
-        },
-      },
-    });
-    expect(other.getRecord(X)).toBe(kept);
   });
 });

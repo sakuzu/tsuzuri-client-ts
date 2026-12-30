@@ -17,8 +17,6 @@ export {
   type OperationContext,
   type OperationOutcome,
   RECORDS_OF_PART,
-  type Replacement,
-  type ReplaceRules,
   WAITING_SERIAL,
 } from './apply.js';
 export {
@@ -69,7 +67,6 @@ export { sharedBlocksOf } from './snapshot.js';
 export {
   attachOver,
   hiddenRecords,
-  lastWrittenByReplace,
   liveRunsOf,
   type ManyWrite,
   mayHoldRecords,
