@@ -253,6 +253,8 @@ const MAIN = [
   'WorkerLike',
   'WorkerTransportOptions',
   'writeImportBlockRows',
+  'createImportBlockWriter',
+  'ImportBlockWriter',
   'writeImportBlocks',
   'WriteMark',
   'WriterChange',

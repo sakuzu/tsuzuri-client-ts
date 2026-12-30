@@ -26,6 +26,8 @@ It implements Tsuzuri 1.1.0, whose rules are those of 1.0.0. It adds:
   has `view` and `remapMembers`, and its `members` is given what a batch is written from. The option
   `seen` stays, for a replica of the protocol alone
 - `valueOfField` gives the value of one field of a record, without reading the others
+- `createImportBlockWriter` writes the blocks of an import of rows given a part at a time, the same
+  as `writeImportBlockRows` writes of all of them at once
 - `LocalBatchStore.accept` (optional) is given a batch that leaves the store because it has its
   serial, with that serial and what applying it did: a store may keep what the document does not hold
   of it. A store without it is given `delete`, as before

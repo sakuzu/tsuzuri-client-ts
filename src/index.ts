@@ -116,9 +116,11 @@ export {
   recordId,
 } from './ids.js';
 export {
+  createImportBlockWriter,
   type ImportBlock,
   type ImportBlockOptions,
   type ImportBlockRow,
+  type ImportBlockWriter,
   importBlockRow,
   writeImportBlockRows,
   writeImportBlocks,

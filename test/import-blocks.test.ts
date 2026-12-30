@@ -16,6 +16,7 @@ import type { Operation } from '../src/batch.js';
 import { blockRowFields } from '../src/block-rows.js';
 import { TsuzuriError } from '../src/errors.js';
 import {
+  createImportBlockWriter,
   type ImportBlock,
   importBlockRow,
   writeImportBlockRows,
@@ -190,6 +191,31 @@ describe('the blocks of an import', () => {
     });
     expect(none).not.toHaveProperty('dimensions');
     expect(none?.values).not.toHaveProperty('geometry');
+  });
+
+  it('are the same however the rows are parted between the calls of a writer', () => {
+    const rows = records(60).map((r) => importBlockRow(FEATURES, 'feature', r));
+    for (const sizes of [
+      undefined,
+      { targetRows: 3, targetBytes: 400 },
+      { targetRows: 7, targetVertices: 5, targetBytes: 900 },
+      { targetRows: 4, targetBytes: 1 },
+    ]) {
+      const whole = writeImportBlockRows(FEATURES, 'feature', rows, sizes);
+      expect(whole.map(({ count }) => count).reduce((a, b) => a + b)).toBe(60);
+      for (const step of [1, 2, 7, 13, 59]) {
+        const writer = createImportBlockWriter(FEATURES, 'feature', sizes);
+        const parts = [writer.add([])];
+        for (let at = 0; at < rows.length; at += step) {
+          parts.push(writer.add(rows.slice(at, at + step)));
+        }
+        const last = writer.finish();
+        expect([...parts.flat(), ...last]).toEqual(whole);
+        // Most are given as soon as they are whole
+        if (whole.length > 3) expect(last.length).toBeLessThan(3);
+      }
+    }
+    expect(createImportBlockWriter(FEATURES, 'feature').finish()).toEqual([]);
   });
 
   it('refuse a value too deep to read back, and write the deepest one that does', () => {

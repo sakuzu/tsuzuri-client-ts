@@ -180,6 +180,111 @@ export function writeImportBlocks(
   return writeImportBlockRows(schema, kind, rows, sizes);
 }
 
+/** Writes the blocks of an import of rows given a part at a time ({@link createImportBlockWriter}) */
+export interface ImportBlockWriter {
+  /** Adds rows after those before, and gives the blocks that are whole with them */
+  add(rows: readonly ImportBlockRow[]): ImportBlock[];
+  /** Gives the blocks of the rows that are left. No row is added after it */
+  finish(): ImportBlock[];
+}
+
+/**
+ * Makes a writer of the blocks {@link writeImportBlockRows} writes, for the rows of an import that
+ * are not all held at once. However the rows are parted, the blocks are the same. It holds the rows
+ * of the page being made, and the bytes of the pages of the block being made
+ *
+ * @param schema - The schema of the document
+ * @param kind - The kind of the records of the rows, a kind with `columns`
+ * @param sizes - The sizes of the pages and the blocks (those of Tabane when omitted)
+ * @throws TsuzuriError (`invalidInput`) for a size that is not one
+ */
+export function createImportBlockWriter(
+  schema: Schema,
+  kind: string,
+  sizes: ImportBlockOptions = {},
+): ImportBlockWriter {
+  checkSizes(sizes);
+  const columns = columnTypesOf(getOwn(schema.kinds, kind) as KindSchema);
+  const { targetRows, targetVertices, targetBytes = DEFAULT_TARGET_BYTES } = sizes;
+  /** The rows of the page being made */
+  let held: ImportBlockRow[] = [];
+  /** The pages of the block being made, and the index of its first row among all */
+  let pages: Uint8Array[] = [];
+  let pageRows: number[] = [];
+  let bytes = 0;
+  let firstOfBlock = 0;
+  /** The rows of the pages of the block */
+  let count = 0;
+
+  const close = (): ImportBlock => {
+    const block = blockFromPages(pages, pageRows);
+    const { rows } = block;
+    const written = {
+      name: toHex(sha256(block.content)),
+      block,
+      first: firstOfBlock,
+      count: rows,
+    };
+    firstOfBlock += rows;
+    pages = [];
+    pageRows = [];
+    bytes = 0;
+    count = 0;
+    return written;
+  };
+  /** The page of some rows, after the pages the block being made has */
+  const pageOf = (rows: readonly ImportBlockRow[]): Uint8Array =>
+    writePage({
+      place: { parent: '', stem: NEUTRAL_STEM, first: count },
+      columns,
+      rows: rows.map((r, i) => ({
+        id: recordId(NEUTRAL_WRITER, count + i + 1),
+        ...(r.dimensions !== undefined && { dimensions: r.dimensions }),
+        values: r.values as Row['values'],
+      })),
+    });
+  /** Puts a page into the block being made, or into the next. The block that ends by it */
+  const put = (rows: readonly ImportBlockRow[]): ImportBlock[] => {
+    let page = pageOf(rows);
+    const ended: ImportBlock[] = [];
+    if (pages.length > 0 && bytes + page.length > targetBytes) {
+      ended.push(close());
+      page = pageOf(rows);
+    }
+    pages.push(page);
+    pageRows.push(rows.length);
+    bytes += page.length;
+    count += rows.length;
+    return ended;
+  };
+
+  return {
+    add(rows) {
+      held = held.concat(rows);
+      const rowsOfTabane = held.map((r, i) => ({
+        id: recordId(NEUTRAL_WRITER, i + 1),
+        values: r.values as Row['values'],
+      }));
+      const pageSizes = pageSizesOf(rowsOfTabane, columns, { targetRows, targetVertices });
+      const ended: ImportBlock[] = [];
+      let first = 0;
+      // The last page can take rows that are not here yet
+      for (const size of pageSizes.slice(0, -1)) {
+        ended.push(...put(held.slice(first, first + size)));
+        first += size;
+      }
+      held = held.slice(first);
+      return ended;
+    },
+    finish() {
+      const ended = held.length > 0 ? put(held) : [];
+      held = [];
+      if (pages.length > 0) ended.push(close());
+      return ended;
+    },
+  };
+}
+
 /**
  * Writes rows made by {@link importBlockRow} into the blocks of an import: the blocks
  * {@link writeImportBlocks} writes of the records of the rows
@@ -197,62 +302,8 @@ export function writeImportBlockRows(
   rows: readonly ImportBlockRow[],
   sizes: ImportBlockOptions = {},
 ): ImportBlock[] {
-  checkSizes(sizes);
-  if (rows.length === 0) return [];
-  const k = getOwn(schema.kinds, kind) as KindSchema;
-  const columns = columnTypesOf(k);
-  const pageSizes = pageSizesOf(
-    rows.map((r, i) => ({
-      id: recordId(NEUTRAL_WRITER, i + 1),
-      values: r.values as Row['values'],
-    })),
-    columns,
-    { targetRows: sizes.targetRows, targetVertices: sizes.targetVertices },
-  );
-  const targetBytes = sizes.targetBytes ?? DEFAULT_TARGET_BYTES;
-  const out: ImportBlock[] = [];
-  let pages: Uint8Array[] = [];
-  let pageRows: number[] = [];
-  let bytes = 0;
-  let firstOfBlock = 0;
-  let first = 0;
-  const close = (): void => {
-    const block = blockFromPages(pages, pageRows);
-    out.push({
-      name: toHex(sha256(block.content)),
-      block,
-      first: firstOfBlock,
-      count: block.rows,
-    });
-    pages = [];
-    pageRows = [];
-    bytes = 0;
-  };
-  for (const size of pageSizes) {
-    // The page as a page of the block being made, after its pages, or as the first of the next
-    const write = (): Uint8Array => {
-      const at = first - firstOfBlock;
-      return writePage({
-        place: { parent: '', stem: NEUTRAL_STEM, first: at },
-        columns,
-        rows: rows.slice(first, first + size).map((r, i) => ({
-          id: recordId(NEUTRAL_WRITER, at + i + 1),
-          ...(r.dimensions !== undefined && { dimensions: r.dimensions }),
-          values: r.values as Row['values'],
-        })),
-      });
-    };
-    let page = write();
-    if (pages.length > 0 && bytes + page.length > targetBytes) {
-      close();
-      firstOfBlock = first;
-      page = write();
-    }
-    pages.push(page);
-    pageRows.push(size);
-    bytes += page.length;
-    first += size;
-  }
-  if (pages.length > 0) close();
-  return out;
+  const writer = createImportBlockWriter(schema, kind, sizes);
+  const blocks = writer.add(rows);
+  blocks.push(...writer.finish());
+  return blocks;
 }
