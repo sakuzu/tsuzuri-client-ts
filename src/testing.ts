@@ -363,5 +363,5 @@ export {
   type ServerConnection,
 } from './message-sequencer.js';
 export { remapReferences } from './remap.js';
-export { RowBlockReader } from './row-block-reader.js';
+export { type ColumnSelection, RowBlockReader } from './row-block-reader.js';
 export { sha256 } from './sha256.js';

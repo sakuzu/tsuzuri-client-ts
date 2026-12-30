@@ -1830,7 +1830,12 @@ export class RecordingState implements RulesState {
   /** The attaches as they were before the first write of each */
   readonly blocksBefore = new Map<string, BlockState | undefined>();
   /** What an extension gave up as it was before the first change of it (undefined: not changed) */
-  givenUpBefore: { readonly value: GivenUp | undefined } | undefined = undefined;
+  givenUpBefore:
+    | {
+        /** What it had given up, undefined when it was nothing */
+        readonly value: GivenUp | undefined;
+      }
+    | undefined = undefined;
   // What the target reads, when it does
   readonly getRecordHead?: (id: string) => RecordHead | undefined;
   readonly getAttachedRows?: (block: string) => AttachedRows | undefined;

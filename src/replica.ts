@@ -457,6 +457,7 @@ export interface ReplicaRules {
 
 /** What a batch is written from, for the members an extension adds to it */
 export interface MembersOfWrite {
+  /** The operations of the batch, in their order */
   readonly operations: readonly Operation[];
   /**
    * What the extension kept of what the writer saw ({@link ReplicaRules.view}); undefined for a
@@ -474,7 +475,14 @@ export interface MembersOfWrite {
    * A batch the view holds as it is now, with the ids each change of the writer id since gave its
    * records ({@link Replica.changeWriter}), in their order; undefined when it could not be made again
    */
-  latest(batch: Batch): { readonly batch: Batch; readonly maps: readonly IdMap[] } | undefined;
+  latest(batch: Batch):
+    | {
+        /** The batch as it is now */
+        readonly batch: Batch;
+        /** The ids of each change of the writer id since, in the order of the changes */
+        readonly maps: readonly IdMap[];
+      }
+    | undefined;
 }
 
 /**

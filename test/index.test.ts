@@ -266,6 +266,7 @@ const MAIN = [
 
 /** The names of `@sakuzu/tsuzuri-client/testing` */
 const TESTING = [
+  'ColumnSelection',
   'MemoryClient',
   'MemoryClientOptions',
   'MemorySequencer',
