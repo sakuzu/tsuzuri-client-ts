@@ -1196,6 +1196,17 @@ describe('a batch adopted from an instance that closed', () => {
     expect(c.transport.batches()).toEqual([`${C}/1`, `${C}/2`, `${C}/2`]);
   });
 
+  it('sent on a connection another was opened over is sent again on that one', async () => {
+    const one = waiting(C, 1, [figure(rid(C, 1), L1, 'V')]);
+    const c = handClient({ localBatches: new ChangingStore(), adopted: [one] });
+    c.connection.connect();
+    await c.welcome(1);
+    expect(c.transport.batches()).toEqual([`${C}/1`]);
+    c.connection.connect();
+    await c.welcome(2);
+    expect(c.transport.batches()).toEqual([`${C}/1`, `${C}/1`]);
+  });
+
   it('dropped before connecting stays dropped though the sequencer took it: the connection knows only what it sent', async () => {
     const store = new ChangingStore();
     const one = waiting(C, 1, [figure(rid(C, 1), L1, 'V')]);

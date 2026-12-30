@@ -1059,6 +1059,9 @@ export class Connection {
     this.#attempt = 0;
     this.#due.clear();
     this.#sent.clear();
+    // Again: a connection opened over one that is open ends no session, and a listener told as one
+    // ended may have marked some
+    this.#adoptedSent.clear();
     // A new connection applies the batches it is sent, the sequencer in maintenance telling it again
     if (this.#setStall(null) !== 'same') return;
     if (this.#setMaintenance(false) !== 'same') return;
