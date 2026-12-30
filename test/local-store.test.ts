@@ -1178,6 +1178,24 @@ describe('a batch adopted from an instance that closed', () => {
     expect((await plain.list()).waiting).toEqual([one]);
   });
 
+  it('sent on a connection that ended before its answer came may be dropped, and is not sent again', async () => {
+    const store = new ChangingStore();
+    const one = waiting(C, 1, [figure(rid(C, 1), L1, 'V')]);
+    const two = waiting(C, 2, [figure(rid(C, 2), L1, 'W')]);
+    const c = handClient({ localBatches: store, adopted: [one, two] });
+    c.connection.connect();
+    await c.welcome(1);
+    expect(c.transport.batches()).toEqual([`${C}/1`, `${C}/2`]);
+    expect(c.connection.dropAdopted(C, 1)).toBe(false);
+    c.connection.close();
+    expect(c.connection.dropAdopted(C, 1)).toBe(true);
+    expect(c.settled.map(told)).toEqual([[`${C}/1`, 'dropped']]);
+    c.connection.connect();
+    await c.welcome(2);
+    // The one not dropped is sent again
+    expect(c.transport.batches()).toEqual([`${C}/1`, `${C}/2`, `${C}/2`]);
+  });
+
   it('dropped before connecting stays dropped though the sequencer took it: the connection knows only what it sent', async () => {
     const store = new ChangingStore();
     const one = waiting(C, 1, [figure(rid(C, 1), L1, 'V')]);

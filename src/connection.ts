@@ -1059,7 +1059,6 @@ export class Connection {
     this.#attempt = 0;
     this.#due.clear();
     this.#sent.clear();
-    this.#adoptedSent.clear();
     // A new connection applies the batches it is sent, the sequencer in maintenance telling it again
     if (this.#setStall(null) !== 'same') return;
     if (this.#setMaintenance(false) !== 'same') return;
@@ -2238,6 +2237,7 @@ export class Connection {
   #endSession(): Abandon | null {
     this.#session++;
     this.#due.clear();
+    this.#adoptedSent.clear();
     return this.#endOpening();
   }
 
