@@ -134,7 +134,7 @@ export class RawConnection {
   }
 
   #take(data: ArrayBuffer | string): void {
-    // The protocol says nothing of a frame of text
+    // A frame of text holds no message (the protocol, section 11.1)
     if (typeof data === 'string' || this.unreadable !== null) return;
     const bytes = new Uint8Array(data);
     let message: Message;

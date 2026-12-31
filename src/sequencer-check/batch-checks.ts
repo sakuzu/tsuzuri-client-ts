@@ -159,14 +159,11 @@ export const BATCH_CHECKS: readonly Check[] = [
         return other.batches.find((b) => b.digest === digest);
       }, 'the batch, handed on');
       before.end();
-      const m = await t.untilFree(async () => {
-        const c = await t.connect('writer', { writer });
-        t.send(c, batch);
-        const m = await t.answer(c, batch, `accepted of batch 1 with serial ${serial}`);
-        if (m.type !== 'refused' || m.reason !== 'writerInUse') return m;
-        c.end();
-        return undefined;
-      }, `accepted of batch 1 with serial ${serial}`);
+      // Accepted whether the sequencer knows that the one before ended or not: it looks at its log
+      // before it looks at who holds the writer
+      const c = await t.connect('writer', { writer });
+      t.send(c, batch);
+      const m = await t.answer(c, batch, `accepted of batch 1 with serial ${serial}`);
       // The new connection may not write a new batch, when it was taken in before the sequencer knew
       // that the one before ended
       await answeredAsBefore(t, await t.connect(), other, batch, serial, m);

@@ -40,6 +40,9 @@ const NOT_COVERED: readonly string[] = [
   'changes of the permission while connected',
   'maintenance',
   'the order after a refusal not for good (outOfOrder)',
+  'batches before the welcome',
+  'members under a number the protocol does not name',
+  'batches sent again on a connection that may not write',
   'extensions',
 ];
 

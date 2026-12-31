@@ -198,7 +198,11 @@ export interface Refusal {
   readonly writer: string;
   /** The number of the batch */
   readonly batchNumber: number;
-  /** Whether the batch may be sent again (a refusal that is not retryable is for good) */
+  /**
+   * Whether the batch may be sent again (a refusal that is not retryable is for good). True for an
+   * own batch refused with `writerInUse` or `collision`, whatever `message` says: it waits still,
+   * and is sent again as it is or made again under a new writer id ({@link Connection.onWriterChange})
+   */
   readonly retryable: boolean;
   /** Why it was refused */
   readonly reason: RefusalReason;
@@ -2059,12 +2063,14 @@ export class Connection {
       if (reason === 'writerInUse' && !this.#sameWriterAgain) {
         // The connection before may be held by the sequencer still: it closes it as it takes in a
         // connection of the same user, so the next one has the writer id. Once in a row only
+        refusal = { ...refusal, retryable: true };
         this.#triesSameWriter = true;
         this.#ended(this.#session, 0);
         this.#options.transport.close();
       } else if (WRITER_REFUSALS.has(reason)) {
         // The writer id cannot be used: the connection opens again at once, and names a new one.
         // Ended first: what the transport tells as it closes is left
+        refusal = { ...refusal, retryable: true };
         this.#leaveWriter(reason as WriterChangeReason);
         this.#ended(this.#session, 0);
         this.#options.transport.close();

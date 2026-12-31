@@ -160,6 +160,45 @@ describe('a writer id another connection names', () => {
     expect(server.hub.log.at(-1)?.writer).toBe(A);
   });
 
+  it('tells the listeners of docs/usage.md that the batch waits still, and its step stays', async () => {
+    // Refused once, the batch is sent again as it is; refused again, or as `collision`, it is made
+    // again under a new writer id
+    for (const [reason, times] of [
+      ['writerInUse', 1],
+      ['writerInUse', 2],
+      ['collision', 1],
+    ] as const) {
+      const server = sequencer();
+      const a = connected(server, A, { user: 'u1' });
+      await settle(server, a);
+      const lost: number[] = [];
+      a.connection.onRefusal((refusal) => {
+        if (refusal.retryable || refusal.writer !== a.replica.writer) return;
+        lost.push(refusal.batchNumber);
+        a.history.forgetBatch(refusal.batchNumber);
+      });
+      const refused = refusals(a);
+      const take = server.take.bind(server);
+      let takes = 0;
+      server.take = (from, batch) => {
+        takes++;
+        if (takes > times) return take(from, batch);
+        const { writer, batchNumber } = batch;
+        from.send({ type: 'refused', writer, batchNumber, retryable: false, reason });
+      };
+      a.history.edit([figure(rid(A, 1), L1, 'V')]);
+      await settle(server, a);
+      expect(refused.map((r) => r.retryable)).toEqual(Array(times).fill(true));
+      expect(lost).toEqual([]);
+      expect(a.replica.failed).toEqual([]);
+      const { writer } = a.replica;
+      expect(writer === A).toBe(reason === 'writerInUse' && times === 1);
+      expect(server.hub.log.at(-1)?.writer).toBe(writer);
+      // After a collision the history is emptied: the writer id before is of another instance
+      expect(a.history.canUndo).toBe(reason === 'writerInUse');
+    }
+  });
+
   it('answers a batch the log holds as before, on a connection that took the writer over', async () => {
     const server = sequencer();
     const old = connected(server, A, { user: 'u1' });

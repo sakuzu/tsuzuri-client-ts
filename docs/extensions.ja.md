@@ -98,7 +98,6 @@ console.log(state.getRecord(id)?.fields.get('votes')); // 2
 - 操作の検査の前に決まる結果 (`settled`) と、後に決まる結果 (`afterChecks`)
 - フィールドへの書き込みを有効にするか (`writes`)
 - 書き込みが図形に入れる点 (`points`)
-- `replace` が入れる物 (`replace`)
 - バッチを適用し直すレコード (`only`) と、検査が通らない時にその操作だけを飛ばすか (`skipAlone`)
 - バッチを丸ごと飛ばすかと、その理由 (`skipsWhole`)
 

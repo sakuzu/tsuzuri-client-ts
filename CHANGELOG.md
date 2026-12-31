@@ -26,6 +26,12 @@ It implements Tsuzuri 1.1.0, whose rules are those of 1.0.0. It adds:
   has `view` and `remapMembers`, and its `members` is given what a batch is written from. The option
   `seen` stays, for a replica of the protocol alone
 - `valueOfField` gives the value of one field of a record, without reading the others
+- `Replica.acceptedSerialOf` gives the serial of a batch the sequencer accepted, while it waits still
+- Members a state of your own may have, all optional: `getValue` and `takeShape` of a record, and
+  `takeRecords` of `RulesState`, which takes away many records at once. `PresenceLink.getWriter` is
+  optional too
+- In `@sakuzu/tsuzuri-client/testing`: `RowBlockReader.values`, and the fields to read as the second
+  argument of `RowBlockReader.row` (`ColumnSelection`)
 - `createImportBlockWriter` writes the blocks of an import of rows given a part at a time, the same
   as `writeImportBlockRows` writes of all of them at once
 - `LocalBatchStore.accept` (optional) is given a batch that leaves the store because it has its
@@ -45,6 +51,10 @@ It changes:
 - A `Connection` whose batch is refused with `writerInUse` connects again once under the same writer
   id, and takes a new one only when it is refused again: a connection that failed and came back
   before the sequencer knew no longer loses its writer id
+- An own batch refused with `writerInUse` or `collision` is told to the listeners of `onRefusal` with
+  `retryable` true, though the message of the sequencer says false: it waits still, and the
+  connection sends it again, or makes it again under a new writer id. A listener that takes a refusal
+  that is not `retryable` out of the history, as `docs/usage.md` shows, leaves it there
 - A `Connection` told to open a snapshot, whose store of blocks has no `readFiles`, tells one error
   of the code `environment` and closes. Before, it asked again and again without an end, and held
   the thread
@@ -100,6 +110,17 @@ It changes:
   (section 11.5). It refuses a batch that holds a member under a number without a name, which it kept
   without that member before (section 11.8)
 - It needs `@sakuzu/tabane` 1.1.0
+
+It changes in `@sakuzu/tsuzuri-client/rules`, for the authors of extensions, who depend on one minor
+version (`~1.1.0`):
+
+- `BatchRules.replace`, `ReplaceRules`, `Replacement` and `lastWrittenByReplace` are gone: a
+  `replace` puts what the version holds, and an extension no longer changes it
+- `ReplicaRules.members` is given what the batch is written from (`MembersOfWrite`), and
+  `ReplicaRules` may have `view` and `remapMembers`
+- `StepNaming.remapKey` gives a list of keys, `StepNaming.disjoint` is new and required, and
+  `StepNaming.putBack` is given the mark of the undo or the redo that goes, not the number of its batch
+- `RunTable` has `putAll` and `deleteWhere`. `rowRunOf`, `hiddenRecords` and `compareUtf8` are new
 
 ## [1.0.0] - 2026-12-26
 

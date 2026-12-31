@@ -823,6 +823,35 @@ describe('a sequencer that is right in another way', () => {
     }
   });
 
+  it('may not refuse a batch its log holds as the writer is in use, not even once', async () => {
+    const sent = new Set<string>();
+    let refused = 0;
+    const alter = (): Alteration => {
+      let isAgain = false;
+      return {
+        toSequencer: (m) => {
+          if (m.type !== 'batch') return m;
+          const name = `${m.writer}/${m.batchNumber}`;
+          isAgain = sent.has(name);
+          sent.add(name);
+          return m;
+        },
+        toReplica: (m) => {
+          if (m.type !== 'accepted' || !isAgain || refused > 0) return m;
+          refused++;
+          const { writer, batchNumber } = m;
+          return { type: 'refused', writer, batchNumber, retryable: false, reason: 'writerInUse' };
+        },
+      };
+    };
+    const result = await resultOf('batch.sentAgainAfterReconnect', alter);
+    expect(refused).toBe(1);
+    expect(result).toMatchObject({
+      status: 'failed',
+      actual: expect.stringMatching(/^refused .*writerInUse/),
+    });
+  });
+
   it('may send a batch of its own before it answers a catchUp', async () => {
     const alter = (): Alteration => {
       let last: Message;

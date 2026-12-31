@@ -99,7 +99,6 @@ number or a setting would make the replicas drift apart.
 - a status before the checks of an operation (`settled`) or after them (`afterChecks`)
 - whether a write of a field takes effect (`writes`)
 - the points a write puts in a shape (`points`)
-- what a `replace` puts (`replace`)
 - the records a batch is applied again to (`only`), and whether a check that fails skips its
   operation alone (`skipAlone`)
 - whether the batch is skipped whole, and why (`skipsWhole`)
