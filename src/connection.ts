@@ -201,7 +201,9 @@ export interface Refusal {
   /**
    * Whether the batch may be sent again (a refusal that is not retryable is for good). True for an
    * own batch refused with `writerInUse` or `collision`, whatever `message` says: it waits still,
-   * and is sent again as it is or made again under a new writer id ({@link Connection.onWriterChange})
+   * and is sent again as it is, or made again under a new writer id with another number. One that
+   * cannot be made again is told by {@link Connection.onWriterChange} (`failed`). An adopted batch
+   * is told as `message` says: hear {@link Connection.onAdoptedSettled} for what became of it
    */
   readonly retryable: boolean;
   /** Why it was refused */

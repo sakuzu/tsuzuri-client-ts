@@ -485,9 +485,11 @@ connection.close();
 await lock?.release();
 ```
 
-`left.waiting` goes to `adopted`. `left.failed` has the batches that were not taken, with the reason
-of each: show them to the user, and call `deleteFailed` for those dealt with. The store holds the
-edits that have no serial yet and those that failed, not the document.
+`left.waiting` goes to `adopted`. Each closed instance is one writer, and a sequencer may refuse a
+connection that names more than about 1,000: give the batches of the others to a later connection.
+`left.failed` has the batches that were not taken, with the reason of each: show them to the user,
+and call `deleteFailed` for those dealt with. The store holds the edits that have no serial yet and
+those that failed, not the document.
 
 ## Show who is there
 

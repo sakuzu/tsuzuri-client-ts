@@ -4,7 +4,7 @@ All notable changes to `@sakuzu/tsuzuri-client` are recorded here. This file fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The package follows semantic versioning,
 apart from the version of the protocol it implements, and each version published is tagged `vX.Y.Z`.
 
-## [1.1.0] - Unreleased
+## [1.1.0] - 2026-12-31
 
 It implements Tsuzuri 1.1.0, whose rules are those of 1.0.0. It adds:
 
@@ -53,7 +53,8 @@ It changes:
   before the sequencer knew no longer loses its writer id
 - An own batch refused with `writerInUse` or `collision` is told to the listeners of `onRefusal` with
   `retryable` true, though the message of the sequencer says false: it waits still, and the
-  connection sends it again, or makes it again under a new writer id. A listener that takes a refusal
+  connection sends it again, or makes it again under a new writer id (one it cannot make again is in
+  the `failed` of `onWriterChange`, as before). A listener that takes a refusal
   that is not `retryable` out of the history, as `docs/usage.md` shows, leaves it there
 - A `Connection` told to open a snapshot, whose store of blocks has no `readFiles`, tells one error
   of the code `environment` and closes. Before, it asked again and again without an end, and held
