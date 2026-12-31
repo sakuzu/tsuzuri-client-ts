@@ -22,7 +22,7 @@ import type {
 import { WRITER_CHECKS } from './writer-checks.js';
 
 /** The version of the document of the protocol the checks are of */
-const PROTOCOL_VERSION = '1.0.0';
+const PROTOCOL_VERSION = '1.1.0';
 
 /** The check whose `welcome` the others go by */
 const WELCOME = 'hello.welcome';

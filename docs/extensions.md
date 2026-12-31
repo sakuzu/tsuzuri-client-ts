@@ -9,7 +9,7 @@ protocol, and it is a specification of its own: every replica and the sequencer 
 way.
 
 `@sakuzu/tsuzuri-client/rules` is the entry for the authors of extensions. Its names may change in a
-minor version, so depend on one minor version of the package (`~1.0.0`).
+minor version, so depend on one minor version of the package (`~1.1.0`).
 
 ## An operation of your own
 

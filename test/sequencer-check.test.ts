@@ -406,7 +406,7 @@ describe('the example of a server', () => {
     const notChecked = report.results.filter((r) => r.status === 'notChecked');
     expect(notChecked.map((r) => r.id)).toEqual(PRESENCE);
     expect(notChecked.every((r) => r.cause === 'notApplicable')).toBe(true);
-    expect(report.protocol).toBe('1.0.0');
+    expect(report.protocol).toBe('1.1.0');
     expect(report.capabilities).toEqual(['textMerge']);
     expect(Date.now() - start).toBeLessThan(30_000);
   });
